@@ -66,6 +66,51 @@ build (`npm run build`), publishes `dist`, and rewrites direct page requests to
 6. Trigger a Netlify deploy. Afterward test sign-in/email confirmation, refresh
    a nested page, upload a note, and invoke each AI feature.
 
+### Deploy to GitHub Pages with a custom domain
+
+The GitHub Actions workflow in `.github/workflows/deploy-pages.yml` builds the
+site and publishes `dist`. Vite uses relative asset URLs so the same build works
+at both the existing project URL (`/Smart-Study/`) and a domain root. The
+`public/CNAME` file is copied into the build; with a GitHub Actions Pages
+workflow, the custom domain must also be set in repository **Settings → Pages**.
+
+1. Add and verify `smartstudy.com` in your GitHub account's Pages domain
+   verification settings. Do this before configuring DNS or the repository
+   custom domain to reduce the risk of domain takeover.
+2. In the domain registrar's DNS settings, point the apex `@` to GitHub Pages:
+
+   | Type | Host | Value |
+   | --- | --- | --- |
+   | A | `@` | `185.199.108.153` |
+   | A | `@` | `185.199.109.153` |
+   | A | `@` | `185.199.110.153` |
+   | A | `@` | `185.199.111.153` |
+   | CNAME | `www` | `ephraim-boop.github.io` |
+
+   GitHub also publishes IPv6 addresses if you want `AAAA` records:
+   `2606:50c0:8000::153`, `2606:50c0:8001::153`,
+   `2606:50c0:8002::153`, and `2606:50c0:8003::153`.
+   Do not add a wildcard record. Remove conflicting parking records, but keep
+   unrelated DNS records such as MX records. If the domain has restrictive CAA
+   records, allow `letsencrypt.org` for HTTPS certificate issuance.
+3. In repository **Settings → Pages**, enter `smartstudy.com` as the custom
+   domain. Keep the GitHub Pages deployment enabled while DNS and HTTPS
+   provisioning complete. GitHub Pages will redirect `www` to this apex
+   domain when both DNS names are configured.
+4. Wait for GitHub to verify DNS and provision its TLS certificate, then enable
+   **Enforce HTTPS**. DNS propagation and certificate issuance can take time;
+   do not assume HTTPS is ready before GitHub shows it is available.
+5. In Supabase **Authentication → URL Configuration**, set the Site URL to
+   `https://smartstudy.com` and allow
+   `https://smartstudy.com/**` and `https://www.smartstudy.com/**` as redirect
+   URLs. Keep the current GitHub Pages URL allowed until the custom domain has
+   been verified end to end.
+6. After the DNS records resolve and the Pages deployment completes, verify
+   `https://smartstudy.com` and `https://www.smartstudy.com`, including HTTPS,
+   sign-in, signup, password reset, refresh, Supabase data access, and existing
+   study tools. The `CNAME` file does not configure registrar DNS or replace
+   the GitHub Pages custom-domain setting.
+
 ### Step 1 — Install the toolchain (needed for everything below)
 1. Install **Node.js 20+** (https://nodejs.org). This module assumes npm is on
    your PATH.
