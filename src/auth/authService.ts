@@ -236,7 +236,9 @@ export async function signOut(): Promise<void> {
 export async function requestPasswordReset(email: string, redirectTo?: string): Promise<string> {
   const clean = normalizeEmail(email);
   const sb = requireClient();
-  const target = redirectTo ?? (typeof window !== 'undefined' ? `${window.location.origin}/` : undefined);
+  const target =
+    redirectTo ??
+    (typeof window !== 'undefined' ? new URL('.', window.location.href).href : undefined);
   const { error } = await sb.auth.resetPasswordForEmail(clean, target ? { redirectTo: target } : undefined);
   if (error) throw toAuthError(error);
   return 'If an account exists for that email, a password reset link is on its way.';
