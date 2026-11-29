@@ -147,7 +147,7 @@ const subscription = useSubscription();
 Add Tailwind directives to your global CSS (e.g. `@tailwind base;` …) and include
 `src/subscription/**/*.{ts,tsx}` in `tailwind.config.js` content (already set).
 
-### Step 6 — Enable real Authentication (email + password)
+### Step 6 — Enable real Authentication (email verification codes)
 The app is **gated behind Supabase Auth** — no features are visible until a
 student is signed in. It uses **only** real Supabase Auth: there is no demo /
 browser-only fallback, so if this step is incomplete the app shows a "not
@@ -157,26 +157,30 @@ configured" screen rather than a fake login.
    `public.profiles` a private row per user (`id = auth.users.id`, auto-created
    by the `handle_new_user` trigger) with **RLS so each user sees/edits only
    their own profile**.
-2. Supabase dashboard → **Authentication → Providers → Email**: enable it.
-   Keep **"Confirm email" ON** to require email verification.
-3. **Authentication → URL Configuration**: set **Site URL** to your app origin
+2. Supabase dashboard → **Authentication → Providers → Email**: enable it and
+   keep **"Confirm email" ON** to require email verification.
+3. Under **Authentication → Email Templates**, configure both **Confirm
+   signup** and **Magic Link** templates to show the one-time code with
+   `{{ .Token }}` (not only a confirmation URL). The app verifies the six-digit
+   code entered by the user; signup uses the Confirm signup template and
+   passwordless log-in uses Magic Link.
+4. **Authentication → URL Configuration**: set **Site URL** to your app origin
    (e.g. `http://localhost:5173` in dev, your domain in prod) and add the same
-   origin to **Redirect URLs** — used by the confirmation and password-reset
-   links.
-4. (Production) configure **SMTP** under Authentication so emails actually send.
-5. Sign up with a real address, click the confirmation link, then log in. Use
-   **Forgot password?** on the login screen to test the secure reset flow (the
-   link returns to the app and opens a "choose a new password" form).
+   origin to **Redirect URLs** — used by password-reset links.
+5. (Production) configure **SMTP** under Authentication so verification codes
+   and password-reset emails reliably reach students.
+6. Sign up with a real address and enter the six-digit email code. On later
+   visits, enter the email address, request a sign-in code, and enter that code
+   to access the app. Password reset remains available for accounts that need it.
 
-Handled for you: duplicate email, invalid credentials, unverified email, weak
+Handled for you: duplicate email, invalid/expired codes, unverified email, weak
 password, rate-limiting, and network errors each show a clear message. Sessions
 persist and auto-refresh; **Log out** (navbar) ends them.
 
 #### Testing authentication once configured
-- Sign up → "Confirm your email" screen appears → link confirms the account →
-  log in reveals the app.
-- Log in with wrong password → "Incorrect email or password."
-- Log in before confirming → "Please confirm your email address…" + resend.
+- Sign up → enter the six-digit code from the Confirm signup email → the app opens.
+- Log in → request a one-time email code → enter it → the app opens.
+- Enter an invalid/expired code → the app rejects it and offers a way to resend.
 - Forgot password → email link → set new password → signed in.
 - A second user cannot read the first user's profile (RLS returns no row).
 

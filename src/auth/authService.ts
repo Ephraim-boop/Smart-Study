@@ -11,16 +11,15 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * only because every privileged action is guarded by RLS / SECURITY DEFINER
  * functions on the server.
  *
- * Flows implemented: email+password sign up, email confirmation, log in, log
- * out, account deletion, resend confirmation, password reset (request +
- * completion), and the user's private profile row (id = auth.users.id) created
- * by a DB trigger.
+ * Flows implemented: email+password sign up, email-code confirmation and
+ * sign-in, log out, password reset (request + completion), and the user's
+ * private profile row (id = auth.users.id) created by a DB trigger.
  */
 
 export interface AuthUser {
   id: string;
   email: string;
-  /** False until the student clicks the confirmation link in their email. */
+  /** False until the student verifies their email. */
   emailConfirmed: boolean;
 }
 
@@ -31,6 +30,8 @@ export interface Profile {
   country: 'GN' | 'SL' | null;
   createdAt: string;
 }
+
+export type EmailVerificationType = 'signup' | 'email';
 
 /** Typed error so callers can distinguish "not configured" from real failures. */
 export class AuthNotConfiguredError extends Error {
@@ -47,14 +48,15 @@ export class AuthNotConfiguredError extends Error {
 export class AuthError extends Error {
   code:
     | 'invalid_credentials'
+    | 'invalid_code'
     | 'email_not_confirmed'
     | 'email_taken'
     | 'weak_password'
     | 'rate_limited'
     | 'network'
     | 'enter_email'
+    | 'enter_verification_code'
     | 'password_short'
-    | 'enter_email_password'
     | 'new_password_short'
     | 'unknown';
   constructor(message: string, code: AuthError['code']) {
@@ -112,6 +114,15 @@ function toAuthError(error: { message?: string; name?: string } | unknown): Auth
   }
   if (msg.includes('invalid login credentials')) {
     return new AuthError('Incorrect email or password.', 'invalid_credentials');
+  }
+  if (
+    msg.includes('invalid otp') ||
+    msg.includes('otp expired') ||
+    msg.includes('token has expired') ||
+    msg.includes('token is invalid') ||
+    msg.includes('invalid token')
+  ) {
+    return new AuthError('That code is invalid or expired. Request a new code and try again.', 'invalid_code');
   }
   if (msg.includes('email not confirmed') || msg.includes('not confirmed')) {
     return new AuthError('Please confirm your email address before logging in.', 'email_not_confirmed');
@@ -197,25 +208,45 @@ export async function signUp(email: string, password: string, fullName?: string)
   };
 }
 
-/** Resend the confirmation email. Returns a message safe to show the user. */
-export async function resendConfirmation(email: string): Promise<string> {
-  const clean = normalizeEmail(email);
-  const sb = requireClient();
-  const { error } = await sb.auth.resend({ type: 'signup', email: clean });
-  if (error) throw toAuthError(error);
-  return `We sent a new confirmation link to ${clean}.`;
-}
-
 // ---- log in / log out ----------------------------------------------------
 
-export async function signIn(email: string, password: string): Promise<AuthUser> {
+export async function sendSignInCode(email: string): Promise<void> {
   const clean = normalizeEmail(email);
-  if (!clean || !password) {
-    throw new AuthError('Enter your email and password.', 'enter_email_password');
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  const sb = requireClient();
+  const { error } = await sb.auth.signInWithOtp({
+    email: clean,
+    options: { shouldCreateUser: false },
+  });
+  if (error) throw toAuthError(error);
+}
+
+export async function resendEmailCode(email: string, type: EmailVerificationType): Promise<string> {
+  const clean = normalizeEmail(email);
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  const sb = requireClient();
+  const result = type === 'signup'
+    ? await sb.auth.resend({ type: 'signup', email: clean })
+    : await sb.auth.signInWithOtp({ email: clean, options: { shouldCreateUser: false } });
+  if (result.error) throw toAuthError(result.error);
+  return `We sent a new code to ${clean}.`;
+}
+
+export async function verifyEmailCode(
+  email: string,
+  token: string,
+  type: EmailVerificationType,
+): Promise<AuthUser> {
+  const clean = normalizeEmail(email);
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  const code = token.trim();
+  if (!/^\d{6}$/.test(code)) {
+    throw new AuthError('Enter the six-digit code from your email.', 'enter_verification_code');
   }
   const sb = requireClient();
-  const { data, error } = await sb.auth.signInWithPassword({ email: clean, password });
+  const { data, error } = await sb.auth.verifyOtp({ email: clean, token: code, type });
   if (error) throw toAuthError(error);
+  if (!data.user) throw new AuthError('That code is invalid or expired. Request a new code and try again.', 'invalid_code');
   return mapUser(data.user);
 }
 

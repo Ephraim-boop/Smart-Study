@@ -81,8 +81,10 @@ export function AuthPage() {
     configured,
     passwordRecovery,
     pendingVerificationEmail,
+    pendingVerificationType,
     signUp,
-    signIn,
+    requestSignInCode,
+    verifyEmailCode,
     resendVerification,
     requestPasswordReset,
     updatePassword,
@@ -98,12 +100,9 @@ export function AuthPage() {
   const [error, setError] = useState<MsgSpec | null>(null);
   const [notice, setNotice] = useState<NoticeSpec | null>(null);
   const [busy, setBusy] = useState(false);
-
-  // Local verify email: set when a login fails with "email not confirmed".
-  const [localVerifyEmail, setLocalVerifyEmail] = useState<string | null>(null);
-  const verifyEmail = pendingVerificationEmail ?? localVerifyEmail;
-  // Remembered so we can VERIFY confirmation when the user taps "I've confirmed".
-  const [pendingPassword, setPendingPassword] = useState<string | null>(null);
+  const [verificationCode, setVerificationCode] = useState('');
+  const verifyEmail = pendingVerificationEmail;
+  const verifyType = pendingVerificationType;
 
   // Map a thrown error to a translation spec by its typed code; never leak raw
   // upstream text. Translation happens at render time so it follows the UI language.
@@ -148,12 +147,11 @@ export function AuthPage() {
       }
       if (mode === 'signup') {
         await signUp(email, password, fullName);
-        // Keep the password so the confirm screen can verify the click for real.
-        setPendingPassword(password);
         setEmail('');
         setPassword('');
       } else if (mode === 'login') {
-        await signIn(email, password);
+        await requestSignInCode(email);
+        setNotice({ key: 'auth.errors.signInCodeSent', email: email.trim().toLowerCase() });
       } else if (mode === 'forgot') {
         await requestPasswordReset(email);
         setNotice({ key: 'auth.errors.resetSent' });
@@ -161,11 +159,6 @@ export function AuthPage() {
       }
       // On successful login/signup the app re-renders past the auth gate.
     } catch (err) {
-      if (isAuthError(err) && err.code === 'email_not_confirmed') {
-        setLocalVerifyEmail(email.trim().toLowerCase());
-        setPendingPassword(password);
-        return;
-      }
       setError(errorSpec(err));
     } finally {
       setBusy(false);
@@ -173,12 +166,12 @@ export function AuthPage() {
   }
 
   async function handleResend() {
-    if (!verifyEmail) return;
+    if (!verifyEmail || !verifyType) return;
     resetMessages();
     setBusy(true);
     try {
-      await resendVerification(verifyEmail);
-      setNotice({ key: 'auth.errors.resendSent', email: verifyEmail });
+      await resendVerification(verifyEmail, verifyType);
+      setNotice({ key: 'auth.errors.codeResent', email: verifyEmail });
     } catch (err) {
       setError(isAuthError(err) ? errorSpec(err) : { key: 'auth.couldNotResend' });
     } finally {
@@ -186,39 +179,27 @@ export function AuthPage() {
     }
   }
 
-  // "I've confirmed" — verify for real by attempting a login. If the email is
-  // still unconfirmed, Supabase rejects it and we show a red message.
-  async function handleConfirmed() {
+  async function handleVerifyCode(e: FormEvent) {
+    e.preventDefault();
     resetMessages();
-    const targetEmail = verifyEmail;
-    if (!targetEmail) {
-      setMode('login');
-      return;
-    }
-    if (!pendingPassword) {
-      // No remembered password (e.g. after a refresh) — ask them to log in.
-      setLocalVerifyEmail(null);
-      clearPendingVerification();
-      setMode('login');
-      setError({ key: 'auth.loginToContinue' });
-      return;
-    }
+    if (!verifyEmail || !verifyType) return;
     setBusy(true);
     try {
-      await signIn(targetEmail, pendingPassword);
-      // Success → the email really was confirmed; the app re-renders past the gate.
-      setPendingPassword(null);
-      setLocalVerifyEmail(null);
-      clearPendingVerification();
+      await verifyEmailCode(verifyEmail, verificationCode, verifyType);
+      setVerificationCode('');
     } catch (err) {
-      if (isAuthError(err) && err.code === 'email_not_confirmed') {
-        setError({ key: 'auth.needToConfirmEmail' });
-      } else {
-        setError(errorSpec(err));
-      }
+      setError(errorSpec(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  function returnToEmailEntry() {
+    if (verifyEmail) setEmail(verifyEmail);
+    setVerificationCode('');
+    clearPendingVerification();
+    setMode('login');
+    resetMessages();
   }
 
   function switchMode(next: Mode) {
@@ -228,40 +209,64 @@ export function AuthPage() {
     setConfirmPassword('');
   }
 
-  // ---- verification "check your email" screen ----
-  if (configured && verifyEmail) {
+  // ---- enter the code sent to the user's email ----
+  if (configured && verifyEmail && verifyType) {
     return (
       <Shell>
         <div className="text-center">
-          <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleConfirm')}</h1>
+          <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleVerifyCode')}</h1>
           <p className="mt-2 text-slate-500">
-            {t('auth.confirmEmailBody1')}{' '}
+            {t('auth.codeSentBody')}{' '}
             <span className="font-semibold text-brand-navy">{verifyEmail}</span>.{' '}
-            {t('auth.confirmEmailBody2')}
+            {t('auth.enterCodeBody')}
           </p>
         </div>
 
         {notice && <Banner tone="success">{renderNotice()}</Banner>}
         {error && <Banner tone="error">{renderMsg(error)}</Banner>}
 
-        <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <form onSubmit={(event) => void handleVerifyCode(event)} className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <label className="block text-sm font-medium text-brand-navy">
+            {t('auth.verificationCode')}
+            <input
+              type="text"
+              value={verificationCode}
+              onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              required
+              aria-label={t('auth.verificationCode')}
+              placeholder="000000"
+              className={`${inputCls} text-center text-xl tracking-[0.4em]`}
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={busy || verificationCode.length !== 6}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
+          >
+            {busy ? t('auth.checking') : t('auth.verifyCode')}
+            {!busy && <ArrowRightIcon width={18} height={18} />}
+          </button>
           <button
             type="button"
             onClick={() => void handleResend()}
             disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
+            className="mt-3 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-brand-navy transition hover:bg-slate-50 disabled:opacity-60"
           >
-            {busy ? t('auth.sending') : t('auth.resendEmail')}
+            {busy ? t('auth.sending') : t('auth.resendCode')}
           </button>
           <button
             type="button"
-            onClick={() => void handleConfirmed()}
+            onClick={returnToEmailEntry}
             disabled={busy}
-            className="mt-3 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-brand-navy transition hover:bg-slate-50 disabled:opacity-60"
+            className="mt-3 w-full text-sm font-semibold text-teal-700 hover:text-teal-800 disabled:opacity-60"
           >
-            {busy ? t('auth.checking') : t('auth.confirmedBackToLogin')}
+            {t('auth.useDifferentEmail')}
           </button>
-        </div>
+        </form>
       </Shell>
     );
   }
@@ -358,13 +363,13 @@ export function AuthPage() {
         )}
 
         {/* Password fields: full flows for signup/login/recovery only */}
-        {(mode === 'signup' || mode === 'login') && !isRecovery && (
+        {mode === 'signup' && !isRecovery && (
           <PasswordField
             label={t('auth.password')}
             value={password}
             onChange={setPassword}
-            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-            placeholder={mode === 'signup' ? t('auth.passwordPlaceholderSignup') : t('auth.passwordPlaceholderLogin')}
+            autoComplete="new-password"
+            placeholder={t('auth.passwordPlaceholderSignup')}
             className="mt-4"
           />
         )}
@@ -420,7 +425,7 @@ export function AuthPage() {
                 : mode === 'signup'
                   ? t('auth.createAccount')
                   : mode === 'login'
-                    ? t('auth.logInBtn')
+                    ? t('auth.sendLoginCode')
                     : t('auth.sendResetLink')}
             {!busy && mode !== 'forgot' && !isRecovery && <ArrowRightIcon width={18} height={18} />}
           </button>
