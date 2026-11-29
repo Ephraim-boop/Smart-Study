@@ -202,30 +202,41 @@ configured" screen rather than a fake login.
    `public.profiles` a private row per user (`id = auth.users.id`, auto-created
    by the `handle_new_user` trigger) with **RLS so each user sees/edits only
    their own profile**.
-2. Supabase dashboard → **Authentication → Providers → Email**: enable it and
+2. Supabase dashboard → **Authentication → Sign In / Providers → Email**:
+   enable email/password and
    keep **"Confirm email" ON** to require email verification.
-3. Under **Authentication → Email Templates**, configure both **Confirm
-   signup** and **Magic Link** templates to show the one-time code with
-   `{{ .Token }}` (not only a confirmation URL). The app verifies the six-digit
-   code entered by the user; signup uses the Confirm signup template and
-   passwordless log-in uses Magic Link.
-4. **Authentication → URL Configuration**: set **Site URL** to your app origin
+3. Set **Email OTP expiration** to **600 seconds (10 minutes)** in the Email
+   provider settings. Supabase Auth is the source of truth for expiry and code
+   validation; the app never stores or validates codes itself.
+4. Under **Authentication → Email Templates → Confirm signup**, use
+   `{{ .Token }}` in the message body and remove the confirmation-link-only
+   content. Signup and resend use Supabase's `verifyOtp`/`resend` APIs with the
+   `signup` type. Password reset remains a separate link flow.
+5. Keep Supabase Auth's server-side email and token-verification rate limits
+   enabled. The UI also applies a 60-second resend cooldown and locks its code
+   form after repeated invalid attempts, but frontend controls are only a UX
+   layer; Supabase's endpoint limits remain authoritative.
+6. **Authentication → URL Configuration**: set **Site URL** to your app origin
    (e.g. `http://localhost:5173` in dev, your domain in prod) and add the same
    origin to **Redirect URLs** — used by password-reset links.
-5. (Production) configure **SMTP** under Authentication so verification codes
-   and password-reset emails reliably reach students.
-6. Sign up with a real address and enter the six-digit email code. On later
-   visits, enter the email address, request a sign-in code, and enter that code
-   to access the app. Password reset remains available for accounts that need it.
+7. (Production) configure custom **SMTP** under Authentication using a sender
+   domain you own and have verified with your provider. Default/test senders may
+   not deliver to all student addresses.
+8. Sign up with a full name, email, and password. Enter the six-digit code to
+   confirm the account. Returning users log in with email and password; if the
+   account is still unverified, the app offers code verification. Password
+   reset remains available for accounts that need it.
 
 Handled for you: duplicate email, invalid/expired codes, unverified email, weak
 password, rate-limiting, and network errors each show a clear message. Sessions
 persist and auto-refresh; **Log out** (navbar) ends them.
 
 #### Testing authentication once configured
-- Sign up → enter the six-digit code from the Confirm signup email → the app opens.
-- Log in → request a one-time email code → enter it → the app opens.
-- Enter an invalid/expired code → the app rejects it and offers a way to resend.
+- Sign up → receive and enter the six-digit code from the Confirm signup email → the app opens.
+- Log in with email/password after verification → the app opens.
+- Log in with an unverified account → the app offers code verification/resend and keeps the dashboard gated.
+- Enter an invalid/expired code → Supabase rejects it; the app shows an error and rate-limits the form.
+- Resend after the cooldown → receive and enter a new code.
 - Forgot password → email link → set new password → signed in.
 - A second user cannot read the first user's profile (RLS returns no row).
 

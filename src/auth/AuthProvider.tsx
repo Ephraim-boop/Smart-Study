@@ -15,13 +15,12 @@ import {
   onAuthChange,
   requestPasswordReset as apiRequestPasswordReset,
   resendEmailCode as apiResendEmailCode,
-  sendSignInCode as apiSendSignInCode,
+  signIn as apiSignIn,
   signOut as apiSignOut,
   signUp as apiSignUp,
   updatePassword as apiUpdatePassword,
   verifyEmailCode as apiVerifyEmailCode,
   type AuthUser,
-  type EmailVerificationType,
   type Profile,
 } from './authService';
 
@@ -34,15 +33,14 @@ interface AuthContextValue {
 
   /** Set after sign-up when Supabase is waiting on email confirmation. */
   pendingVerificationEmail: string | null;
-  pendingVerificationType: EmailVerificationType | null;
   /** True when the user arrived via a password-reset link (recovery session). */
   passwordRecovery: boolean;
 
   signUp: (email: string, password: string, fullName?: string) => Promise<void>;
-  requestSignInCode: (email: string) => Promise<void>;
-  verifyEmailCode: (email: string, code: string, type: EmailVerificationType) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<void>;
+  verifyEmailCode: (email: string, code: string) => Promise<void>;
   signOut: () => Promise<void>;
-  resendVerification: (email: string, type: EmailVerificationType) => Promise<string>;
+  resendVerification: (email: string) => Promise<string>;
   requestPasswordReset: (email: string) => Promise<string>;
   updatePassword: (newPassword: string) => Promise<void>;
   /** Leave the recovery flow without changing the password. */
@@ -59,7 +57,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
-  const [pendingVerificationType, setPendingVerificationType] = useState<EmailVerificationType | null>(null);
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   // Bootstrap the session + keep it in sync, only when Supabase is configured.
@@ -90,7 +87,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false);
         setPendingVerificationEmail(null);
-        setPendingVerificationType(null);
       }
       setUser(u);
       if (u) void fetchProfile(u.id).then((p) => active && setProfile(p)).catch(() => undefined);
@@ -106,9 +102,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = useCallback(async (email: string, password: string, fullName?: string) => {
     const result = await apiSignUp(email, password, fullName);
     if (result.requiresEmailConfirmation) {
-      // No session yet — show the "check your email" screen.
+      // Supabase must confirm the email before this account can access the app.
       setPendingVerificationEmail(email.trim().toLowerCase());
-      setPendingVerificationType('signup');
       return;
     }
     if (result.user) {
@@ -118,21 +113,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const requestSignInCode = useCallback(async (email: string) => {
-    await apiSendSignInCode(email);
-    setPendingVerificationEmail(email.trim().toLowerCase());
-    setPendingVerificationType('email');
-  }, []);
-
-  const verifyEmailCode = useCallback(async (
-    email: string,
-    code: string,
-    type: EmailVerificationType,
-  ) => {
-    const u = await apiVerifyEmailCode(email, code, type);
+  const signIn = useCallback(async (email: string, password: string) => {
+    const u = await apiSignIn(email, password);
     setUser(u);
     setPendingVerificationEmail(null);
-    setPendingVerificationType(null);
+    const p = await fetchProfile(u.id).catch(() => null);
+    setProfile(p);
+  }, []);
+
+  const verifyEmailCode = useCallback(async (email: string, code: string) => {
+    const u = await apiVerifyEmailCode(email, code);
+    setUser(u);
+    setPendingVerificationEmail(null);
     const p = await fetchProfile(u.id).catch(() => null);
     setProfile(p);
   }, []);
@@ -143,11 +135,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setPasswordRecovery(false);
     setPendingVerificationEmail(null);
-    setPendingVerificationType(null);
   }, []);
 
-  const resendVerification = useCallback(async (email: string, type: EmailVerificationType) => {
-    return apiResendEmailCode(email, type);
+  const resendVerification = useCallback(async (email: string) => {
+    return apiResendEmailCode(email);
   }, []);
 
   const requestPasswordReset = useCallback(async (email: string) => {
@@ -165,7 +156,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const cancelPasswordReset = useCallback(async () => {
     setPasswordRecovery(false);
     setPendingVerificationEmail(null);
-    setPendingVerificationType(null);
     // Drop the one-time recovery session so the next visit asks for credentials.
     try {
       await apiSignOut();
@@ -178,7 +168,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearPendingVerification = useCallback(() => {
     setPendingVerificationEmail(null);
-    setPendingVerificationType(null);
   }, []);
 
   return (
@@ -189,10 +178,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         loading,
         pendingVerificationEmail,
-        pendingVerificationType,
         passwordRecovery,
         signUp,
-        requestSignInCode,
+        signIn,
         verifyEmailCode,
         signOut,
         resendVerification,

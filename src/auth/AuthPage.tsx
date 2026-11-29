@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRightIcon, EyeIcon, EyeOffIcon, LogoIcon } from '../components/icons';
 import { AuthError, type AuthError as AuthErrorType } from './authService';
 import { useAuth } from './AuthProvider';
@@ -7,6 +7,9 @@ import { useI18n } from '../i18n/LanguageProvider';
 import { LanguageSwitcher } from '../i18n/LanguageSwitcher';
 
 type Mode = 'signup' | 'login' | 'forgot' | 'sent';
+const OTP_LENGTH = 6;
+const RESEND_COOLDOWN_SECONDS = 60;
+const MAX_VERIFICATION_ATTEMPTS = 5;
 
 /**
  * Messages are stored as a translation spec (a code or a key), NOT a
@@ -81,9 +84,8 @@ export function AuthPage() {
     configured,
     passwordRecovery,
     pendingVerificationEmail,
-    pendingVerificationType,
     signUp,
-    requestSignInCode,
+    signIn,
     verifyEmailCode,
     resendVerification,
     requestPasswordReset,
@@ -100,9 +102,29 @@ export function AuthPage() {
   const [error, setError] = useState<MsgSpec | null>(null);
   const [notice, setNotice] = useState<NoticeSpec | null>(null);
   const [busy, setBusy] = useState(false);
-  const [verificationCode, setVerificationCode] = useState('');
-  const verifyEmail = pendingVerificationEmail;
-  const verifyType = pendingVerificationType;
+  const [codeDigits, setCodeDigits] = useState<string[]>(() => Array(OTP_LENGTH).fill(''));
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [failedVerificationAttempts, setFailedVerificationAttempts] = useState(0);
+  const [localVerifyEmail, setLocalVerifyEmail] = useState<string | null>(null);
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const verifyEmail = pendingVerificationEmail ?? localVerifyEmail;
+
+  useEffect(() => {
+    if (!verifyEmail) {
+      setResendCooldown(0);
+      return;
+    }
+    setCodeDigits(Array(OTP_LENGTH).fill(''));
+    setFailedVerificationAttempts(0);
+    setResendCooldown(RESEND_COOLDOWN_SECONDS);
+    otpInputRefs.current[0]?.focus();
+  }, [verifyEmail]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((seconds) => seconds - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   // Map a thrown error to a translation spec by its typed code; never leak raw
   // upstream text. Translation happens at render time so it follows the UI language.
@@ -150,8 +172,7 @@ export function AuthPage() {
         setEmail('');
         setPassword('');
       } else if (mode === 'login') {
-        await requestSignInCode(email);
-        setNotice({ key: 'auth.errors.signInCodeSent', email: email.trim().toLowerCase() });
+        await signIn(email, password);
       } else if (mode === 'forgot') {
         await requestPasswordReset(email);
         setNotice({ key: 'auth.errors.resetSent' });
@@ -159,6 +180,13 @@ export function AuthPage() {
       }
       // On successful login/signup the app re-renders past the auth gate.
     } catch (err) {
+      if (mode === 'login' && isAuthError(err) && err.code === 'email_not_confirmed') {
+        setLocalVerifyEmail(email.trim().toLowerCase());
+        setPassword('');
+        setCodeDigits(Array(OTP_LENGTH).fill(''));
+        setError(null);
+        return;
+      }
       setError(errorSpec(err));
     } finally {
       setBusy(false);
@@ -166,11 +194,14 @@ export function AuthPage() {
   }
 
   async function handleResend() {
-    if (!verifyEmail || !verifyType) return;
+    if (!verifyEmail || resendCooldown > 0) return;
     resetMessages();
     setBusy(true);
     try {
-      await resendVerification(verifyEmail, verifyType);
+      await resendVerification(verifyEmail);
+      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      setFailedVerificationAttempts(0);
+      setCodeDigits(Array(OTP_LENGTH).fill(''));
       setNotice({ key: 'auth.errors.codeResent', email: verifyEmail });
     } catch (err) {
       setError(isAuthError(err) ? errorSpec(err) : { key: 'auth.couldNotResend' });
@@ -179,16 +210,51 @@ export function AuthPage() {
     }
   }
 
+  function fillCode(rawCode: string) {
+    const digits = rawCode.replace(/\D/g, '').slice(0, OTP_LENGTH);
+    const next = Array(OTP_LENGTH).fill('');
+    for (let index = 0; index < digits.length; index += 1) next[index] = digits[index];
+    setCodeDigits(next);
+    otpInputRefs.current[Math.min(digits.length, OTP_LENGTH - 1)]?.focus();
+  }
+
+  function handleCodeChange(index: number, value: string) {
+    const digits = value.replace(/\D/g, '');
+    if (digits.length > 1) {
+      fillCode(digits);
+      return;
+    }
+    const digit = digits.slice(-1);
+    setCodeDigits((current) => current.map((item, position) => (position === index ? digit : item)));
+    if (digit && index < OTP_LENGTH - 1) otpInputRefs.current[index + 1]?.focus();
+  }
+
+  function handleCodeKeyDown(index: number, key: string, currentValue: string) {
+    if (key === 'Backspace' && !currentValue && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    } else if (key === 'ArrowLeft' && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    } else if (key === 'ArrowRight' && index < OTP_LENGTH - 1) {
+      otpInputRefs.current[index + 1]?.focus();
+    }
+  }
+
   async function handleVerifyCode(e: FormEvent) {
     e.preventDefault();
     resetMessages();
-    if (!verifyEmail || !verifyType) return;
+    if (!verifyEmail || failedVerificationAttempts >= MAX_VERIFICATION_ATTEMPTS) return;
     setBusy(true);
     try {
-      await verifyEmailCode(verifyEmail, verificationCode, verifyType);
-      setVerificationCode('');
+      await verifyEmailCode(verifyEmail, codeDigits.join(''));
+      setLocalVerifyEmail(null);
+      setCodeDigits(Array(OTP_LENGTH).fill(''));
     } catch (err) {
       setError(errorSpec(err));
+      if (isAuthError(err) && err.code === 'invalid_code') {
+        setFailedVerificationAttempts((attempts) => attempts + 1);
+        setCodeDigits(Array(OTP_LENGTH).fill(''));
+        otpInputRefs.current[0]?.focus();
+      }
     } finally {
       setBusy(false);
     }
@@ -196,7 +262,9 @@ export function AuthPage() {
 
   function returnToEmailEntry() {
     if (verifyEmail) setEmail(verifyEmail);
-    setVerificationCode('');
+    setPassword('');
+    setCodeDigits(Array(OTP_LENGTH).fill(''));
+    setLocalVerifyEmail(null);
     clearPendingVerification();
     setMode('login');
     resetMessages();
@@ -210,15 +278,14 @@ export function AuthPage() {
   }
 
   // ---- enter the code sent to the user's email ----
-  if (configured && verifyEmail && verifyType) {
+  if (configured && verifyEmail) {
     return (
       <Shell>
         <div className="text-center">
           <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleVerifyCode')}</h1>
-          <p className="mt-2 text-slate-500">
-            {t('auth.codeSentBody')}{' '}
-            <span className="font-semibold text-brand-navy">{verifyEmail}</span>.{' '}
-            {t('auth.enterCodeBody')}
+          <p className="mt-2 text-slate-500">{t('auth.codeSentBody')}</p>
+          <p className="mt-2 text-sm text-brand-navy">
+            {t('auth.codeSentTo')} <span className="font-semibold">{verifyEmail}</span>
           </p>
         </div>
 
@@ -226,37 +293,64 @@ export function AuthPage() {
         {error && <Banner tone="error">{renderMsg(error)}</Banner>}
 
         <form onSubmit={(event) => void handleVerifyCode(event)} className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <label className="block text-sm font-medium text-brand-navy">
-            {t('auth.verificationCode')}
-            <input
-              type="text"
-              value={verificationCode}
-              onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              aria-label={t('auth.verificationCode')}
-              placeholder="000000"
-              className={`${inputCls} text-center text-xl tracking-[0.4em]`}
-            />
-          </label>
+          <fieldset>
+            <legend className="mb-3 block text-sm font-medium text-brand-navy">{t('auth.verificationCode')}</legend>
+            <div className="flex justify-center gap-2 sm:gap-3" dir="ltr">
+              {codeDigits.map((digit, index) => (
+                <input
+                  key={index}
+                  ref={(element) => {
+                    otpInputRefs.current[index] = element;
+                  }}
+                  type="text"
+                  value={digit}
+                  onChange={(event) => handleCodeChange(index, event.currentTarget.value)}
+                  onPaste={(event) => {
+                    const pasted = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, OTP_LENGTH);
+                    if (!pasted) return;
+                    event.preventDefault();
+                    fillCode(pasted);
+                  }}
+                  onKeyDown={(event) => handleCodeKeyDown(index, event.key, digit)}
+                  onFocus={(event) => event.currentTarget.select()}
+                  inputMode="numeric"
+                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                  pattern="[0-9]*"
+                  maxLength={1}
+                  required
+                  aria-label={`${t('auth.codeDigit')} ${index + 1}`}
+                  className="h-12 w-10 rounded-lg border border-slate-300 text-center text-xl font-semibold text-brand-navy focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500 sm:h-14 sm:w-12"
+                />
+              ))}
+            </div>
+          </fieldset>
+          {failedVerificationAttempts >= MAX_VERIFICATION_ATTEMPTS && (
+            <p className="mt-3 text-center text-sm text-red-700">{t('auth.errors.codeAttemptLimit')}</p>
+          )}
           <button
             type="submit"
-            disabled={busy || verificationCode.length !== 6}
+            disabled={busy || codeDigits.some((digit) => !digit) || failedVerificationAttempts >= MAX_VERIFICATION_ATTEMPTS}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
           >
-            {busy ? t('auth.checking') : t('auth.verifyCode')}
+            {busy ? (
+              <>
+                <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                {t('auth.checking')}
+              </>
+            ) : t('auth.verifyCode')}
             {!busy && <ArrowRightIcon width={18} height={18} />}
           </button>
           <button
             type="button"
             onClick={() => void handleResend()}
-            disabled={busy}
+            disabled={busy || resendCooldown > 0}
             className="mt-3 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-brand-navy transition hover:bg-slate-50 disabled:opacity-60"
           >
-            {busy ? t('auth.sending') : t('auth.resendCode')}
+            {busy
+              ? t('auth.sending')
+              : resendCooldown > 0
+                ? `${t('auth.resendAvailableIn')} ${resendCooldown}s`
+                : t('auth.resendCode')}
           </button>
           <button
             type="button"
@@ -335,13 +429,14 @@ export function AuthPage() {
       <form onSubmit={handleSubmit} className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         {mode === 'signup' && !isRecovery && (
           <label className="block text-sm font-medium text-brand-navy">
-            {t('auth.fullName')} <span className="font-normal text-slate-400">{t('auth.optional')}</span>
+            {t('auth.fullName')}
             <input
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               autoComplete="name"
               placeholder={t('auth.fullNamePlaceholder')}
+              required
               className={inputCls}
             />
           </label>
@@ -363,13 +458,13 @@ export function AuthPage() {
         )}
 
         {/* Password fields: full flows for signup/login/recovery only */}
-        {mode === 'signup' && !isRecovery && (
+        {(mode === 'signup' || mode === 'login') && !isRecovery && (
           <PasswordField
             label={t('auth.password')}
             value={password}
             onChange={setPassword}
-            autoComplete="new-password"
-            placeholder={t('auth.passwordPlaceholderSignup')}
+            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+            placeholder={mode === 'signup' ? t('auth.passwordPlaceholderSignup') : t('auth.passwordPlaceholderLogin')}
             className="mt-4"
           />
         )}
