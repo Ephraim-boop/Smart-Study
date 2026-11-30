@@ -11,15 +11,15 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * only because every privileged action is guarded by RLS / SECURITY DEFINER
  * functions on the server.
  *
- * Flows implemented: email+password sign up and sign-in, email-code
- * confirmation, log out, password reset (request + completion), and the user's
- * private profile row (id = auth.users.id) created by a DB trigger.
+ * Flows implemented: email+password sign up and sign-in, log out, password
+ * reset (request + completion), and the user's private profile row
+ * (id = auth.users.id) created by a DB trigger.
  */
 
 export interface AuthUser {
   id: string;
   email: string;
-  /** False until the student verifies their email. */
+  /** Whether Supabase currently considers this email confirmed. */
   emailConfirmed: boolean;
 }
 
@@ -46,15 +46,14 @@ export class AuthNotConfiguredError extends Error {
 export class AuthError extends Error {
   code:
     | 'invalid_credentials'
-    | 'invalid_code'
     | 'email_not_confirmed'
+    | 'email_confirmation_required'
     | 'email_taken'
     | 'weak_password'
     | 'rate_limited'
     | 'network'
     | 'enter_email'
     | 'enter_full_name'
-    | 'enter_verification_code'
     | 'password_short'
     | 'new_password_short'
     | 'unknown';
@@ -114,15 +113,6 @@ function toAuthError(error: { message?: string; name?: string } | unknown): Auth
   if (msg.includes('invalid login credentials')) {
     return new AuthError('Incorrect email or password.', 'invalid_credentials');
   }
-  if (
-    msg.includes('invalid otp') ||
-    msg.includes('otp expired') ||
-    msg.includes('token has expired') ||
-    msg.includes('token is invalid') ||
-    msg.includes('invalid token')
-  ) {
-    return new AuthError('That code is invalid or expired. Request a new code and try again.', 'invalid_code');
-  }
   if (msg.includes('email not confirmed') || msg.includes('not confirmed')) {
     return new AuthError('Please confirm your email address before logging in.', 'email_not_confirmed');
   }
@@ -179,15 +169,9 @@ export function onAuthChange(
   return () => data.subscription.unsubscribe();
 }
 
-// ---- sign up / confirm ---------------------------------------------------
+// ---- sign up ------------------------------------------------------------
 
-export interface SignUpResult {
-  user: AuthUser | null;
-  /** True when Supabase requires email confirmation before a session exists. */
-  requiresEmailConfirmation: boolean;
-}
-
-export async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
+export async function signUp(email: string, password: string, fullName?: string): Promise<AuthUser> {
   const clean = normalizeEmail(email);
   if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
   if (!fullName?.trim()) throw new AuthError('Enter your full name.', 'enter_full_name');
@@ -201,11 +185,20 @@ export async function signUp(email: string, password: string, fullName?: string)
     options: { data: { full_name: fullName?.trim() || null } },
   });
   if (error) throw toAuthError(error);
-  const user = data.user ? mapUser(data.user) : null;
-  return {
-    user,
-    requiresEmailConfirmation: !data.session || Boolean(user && !user.emailConfirmed),
-  };
+  if (!data.session || !data.user) {
+    throw new AuthError(
+      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
+      'email_confirmation_required',
+    );
+  }
+  const user = mapUser(data.user);
+  if (!user.emailConfirmed) {
+    throw new AuthError(
+      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
+      'email_confirmation_required',
+    );
+  }
+  return user;
 }
 
 // ---- log in / log out ----------------------------------------------------
@@ -220,33 +213,6 @@ export async function signIn(email: string, password: string): Promise<AuthUser>
   const user = mapUser(data.user);
   if (!user.emailConfirmed) {
     throw new AuthError('Please confirm your email address before logging in.', 'email_not_confirmed');
-  }
-  return user;
-}
-
-export async function resendEmailCode(email: string): Promise<string> {
-  const clean = normalizeEmail(email);
-  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
-  const sb = requireClient();
-  const { error } = await sb.auth.resend({ type: 'signup', email: clean });
-  if (error) throw toAuthError(error);
-  return `We sent a new code to ${clean}.`;
-}
-
-export async function verifyEmailCode(email: string, token: string): Promise<AuthUser> {
-  const clean = normalizeEmail(email);
-  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
-  const code = token.trim();
-  if (!/^\d{6}$/.test(code)) {
-    throw new AuthError('Enter the six-digit code from your email.', 'enter_verification_code');
-  }
-  const sb = requireClient();
-  const { data, error } = await sb.auth.verifyOtp({ email: clean, token: code, type: 'signup' });
-  if (error) throw toAuthError(error);
-  if (!data.user) throw new AuthError('That code is invalid or expired. Request a new code and try again.', 'invalid_code');
-  const user = mapUser(data.user);
-  if (!user.emailConfirmed) {
-    throw new AuthError('That code is invalid or expired. Request a new code and try again.', 'invalid_code');
   }
   return user;
 }
