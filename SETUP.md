@@ -192,7 +192,7 @@ const subscription = useSubscription();
 Add Tailwind directives to your global CSS (e.g. `@tailwind base;` …) and include
 `src/subscription/**/*.{ts,tsx}` in `tailwind.config.js` content (already set).
 
-### Step 6 — Enable real Authentication (confirmation links + welcome email)
+### Step 6 — Enable real Authentication (confirmation links)
 The app is **gated behind Supabase Auth** — no features are visible until a
 student is signed in. It uses **only** real Supabase Auth: there is no demo /
 browser-only fallback, so if this step is incomplete the app shows a "not
@@ -214,14 +214,7 @@ configured" screen rather than a fake login.
    and add it to **Redirect URLs**. For GitHub Pages, include
    `https://ephraim-boop.github.io/Smart-Study/`; also allow
    `http://localhost:5173/` for local development.
-6. To send the follow-up welcome email, run
-   `supabase/migrations/0012_welcome_email_delivery.sql` after migrations
-   0001–0011, then deploy `supabase/functions/send-welcome-email`.
-7. Set the Edge Function secrets `RESEND_API_KEY`, `WELCOME_EMAIL_FROM`, and
-   `WELCOME_APP_URL`. `WELCOME_EMAIL_FROM` must use a domain verified in Resend.
-   The function verifies the signed-in Supabase user and confirmed-email status;
-   the Resend key stays server-side.
-8. Configure Supabase **custom SMTP** with the same verified Resend sender
+6. Configure Supabase **custom SMTP** with a verified sender
    domain so confirmation links reach users. Resend SMTP uses host
    `smtp.resend.com`, port `465`, username `resend`, and the Resend API key as
    password. Never put that key in the frontend or chat.
@@ -232,8 +225,7 @@ and auto-refresh; **Log out** (navbar) ends them.
 
 #### Testing authentication once configured
 - Sign up with a new email/password → receive the confirmation link and remain outside the dashboard.
-- Open the link → the app signs in and sends one welcome email.
-- Sign in again → no duplicate welcome email is sent.
+- Open the link → the app signs in.
 - Log in with an unconfirmed account → access is denied.
 - Forgot password → email link → set new password → signed in.
 - A second user cannot read the first user's profile (RLS returns no row).

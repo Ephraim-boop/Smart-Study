@@ -15,7 +15,6 @@ import {
   onAuthChange,
   resendSignupConfirmation as apiResendSignupConfirmation,
   requestPasswordReset as apiRequestPasswordReset,
-  sendWelcomeEmail as apiSendWelcomeEmail,
   signIn as apiSignIn,
   signOut as apiSignOut,
   signUp as apiSignUp,
@@ -34,7 +33,6 @@ interface AuthContextValue {
   pendingConfirmationEmail: string | null;
   /** True when the user arrived via a password-reset link (recovery session). */
   passwordRecovery: boolean;
-  welcomeEmailStatus: 'idle' | 'sending' | 'sent' | 'failed';
 
   signUp: (email: string, password: string, fullName?: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
@@ -42,7 +40,6 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<string>;
   updatePassword: (newPassword: string) => Promise<void>;
-  retryWelcomeEmail: () => Promise<void>;
   /** Leave the recovery flow without changing the password. */
   cancelPasswordReset: () => Promise<void>;
   clearPendingConfirmation: () => void;
@@ -57,18 +54,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
   const [passwordRecovery, setPasswordRecovery] = useState(false);
-  const [welcomeEmailStatus, setWelcomeEmailStatus] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
-
-  const deliverWelcomeEmail = useCallback(async (u: AuthUser) => {
-    if (!u.emailConfirmed) return;
-    setWelcomeEmailStatus('sending');
-    try {
-      await apiSendWelcomeEmail();
-      setWelcomeEmailStatus('sent');
-    } catch {
-      setWelcomeEmailStatus('failed');
-    }
-  }, []);
 
   // Bootstrap the session + keep it in sync, only when Supabase is configured.
   useEffect(() => {
@@ -86,7 +71,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // yet) must never break sign-in — the student can still use the app.
         if (u) {
           void fetchProfile(u.id).then((p) => active && setProfile(p)).catch(() => undefined);
-          void deliverWelcomeEmail(u);
         }
       })
       .catch((err) => {
@@ -100,21 +84,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false);
-        setWelcomeEmailStatus('idle');
         setPendingConfirmationEmail(null);
       }
       if (event === 'SIGNED_IN') setPendingConfirmationEmail(null);
       setUser(u);
       if (u) void fetchProfile(u.id).then((p) => active && setProfile(p)).catch(() => undefined);
       else setProfile(null);
-      if (event === 'SIGNED_IN' && u) void deliverWelcomeEmail(u);
     });
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [configured, deliverWelcomeEmail]);
+  }, [configured]);
 
   const signUp = useCallback(async (email: string, password: string, fullName?: string) => {
     const result = await apiSignUp(email, password, fullName);
@@ -160,11 +142,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(u);
   }, []);
 
-  const retryWelcomeEmail = useCallback(async () => {
-    const { user: currentUser } = await getCurrentSession();
-    if (currentUser) await deliverWelcomeEmail(currentUser);
-  }, [deliverWelcomeEmail]);
-
   const cancelPasswordReset = useCallback(async () => {
     setPasswordRecovery(false);
     // Drop the one-time recovery session so the next visit asks for credentials.
@@ -190,14 +167,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         pendingConfirmationEmail,
         passwordRecovery,
-        welcomeEmailStatus,
         signUp,
         signIn,
         resendSignupConfirmation,
         signOut,
         requestPasswordReset,
         updatePassword,
-        retryWelcomeEmail,
         cancelPasswordReset,
         clearPendingConfirmation,
       }}

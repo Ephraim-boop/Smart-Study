@@ -12,7 +12,7 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * functions on the server.
  *
  * Flows implemented: email+password sign up and sign-in, signup email-link
- * confirmation, post-confirmation welcome email, log out, password reset
+ * confirmation, log out, password reset
  * (request + completion), and the user's private profile row created by a DB
  * trigger.
  */
@@ -231,12 +231,6 @@ export async function resendSignupConfirmation(email: string): Promise<void> {
   if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
   const sb = requireClient();
   const { error } = await sb.auth.resend({ type: 'signup', email: clean });
-  if (error) throw toAuthError(error);
-}
-
-export async function sendWelcomeEmail(): Promise<void> {
-  const sb = requireClient();
-  const { error } = await sb.functions.invoke('send-welcome-email');
   if (error) throw toAuthError(error);
 }
 
