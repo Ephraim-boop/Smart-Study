@@ -11,9 +11,10 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * only because every privileged action is guarded by RLS / SECURITY DEFINER
  * functions on the server.
  *
- * Flows implemented: email+password sign up and sign-in, log out, password
- * reset (request + completion), and the user's private profile row
- * (id = auth.users.id) created by a DB trigger.
+ * Flows implemented: email+password sign up and sign-in, signup email-link
+ * confirmation, post-confirmation welcome email, log out, password reset
+ * (request + completion), and the user's private profile row created by a DB
+ * trigger.
  */
 
 export interface AuthUser {
@@ -47,7 +48,7 @@ export class AuthError extends Error {
   code:
     | 'invalid_credentials'
     | 'email_not_confirmed'
-    | 'email_confirmation_required'
+    | 'email_confirmation_disabled'
     | 'email_taken'
     | 'weak_password'
     | 'rate_limited'
@@ -169,9 +170,14 @@ export function onAuthChange(
   return () => data.subscription.unsubscribe();
 }
 
-// ---- sign up ------------------------------------------------------------
+// ---- sign up / confirmation --------------------------------------------
 
-export async function signUp(email: string, password: string, fullName?: string): Promise<AuthUser> {
+export interface SignUpResult {
+  user: AuthUser;
+  requiresEmailConfirmation: boolean;
+}
+
+export async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
   const clean = normalizeEmail(email);
   if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
   if (!fullName?.trim()) throw new AuthError('Enter your full name.', 'enter_full_name');
@@ -179,26 +185,23 @@ export async function signUp(email: string, password: string, fullName?: string)
     throw new AuthError('Your password must be at least 6 characters.', 'password_short');
   }
   const sb = requireClient();
+  const emailRedirectTo =
+    typeof window !== 'undefined' ? new URL('.', window.location.href).href : undefined;
   const { data, error } = await sb.auth.signUp({
     email: clean,
     password,
-    options: { data: { full_name: fullName?.trim() || null } },
+    options: {
+      data: { full_name: fullName.trim() },
+      ...(emailRedirectTo ? { emailRedirectTo } : {}),
+    },
   });
   if (error) throw toAuthError(error);
-  if (!data.session || !data.user) {
-    throw new AuthError(
-      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
-      'email_confirmation_required',
-    );
+  if (!data.user) throw new AuthError('Something went wrong. Please try again.', 'unknown');
+  if (data.user.identities?.length === 0) {
+    throw new AuthError('An account with this email already exists. Try logging in.', 'email_taken');
   }
   const user = mapUser(data.user);
-  if (!user.emailConfirmed) {
-    throw new AuthError(
-      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
-      'email_confirmation_required',
-    );
-  }
-  return user;
+  return { user, requiresEmailConfirmation: !data.session || !user.emailConfirmed };
 }
 
 // ---- log in / log out ----------------------------------------------------
@@ -220,6 +223,20 @@ export async function signIn(email: string, password: string): Promise<AuthUser>
 export async function signOut(): Promise<void> {
   const sb = requireClient();
   const { error } = await sb.auth.signOut();
+  if (error) throw toAuthError(error);
+}
+
+export async function resendSignupConfirmation(email: string): Promise<void> {
+  const clean = normalizeEmail(email);
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  const sb = requireClient();
+  const { error } = await sb.auth.resend({ type: 'signup', email: clean });
+  if (error) throw toAuthError(error);
+}
+
+export async function sendWelcomeEmail(): Promise<void> {
+  const sb = requireClient();
+  const { error } = await sb.functions.invoke('send-welcome-email');
   if (error) throw toAuthError(error);
 }
 

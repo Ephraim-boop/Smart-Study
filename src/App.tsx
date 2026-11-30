@@ -35,8 +35,8 @@ function Splash() {
  * The full app renders only for a signed-in, email-confirmed user.
  */
 function Root() {
-  const { user, loading, passwordRecovery } = useAuth();
-  const { hasPreference } = useI18n();
+  const { user, loading, passwordRecovery, welcomeEmailStatus, retryWelcomeEmail } = useAuth();
+  const { hasPreference, t } = useI18n();
   const [view, setView] = useState<View>('landing');
   // Where the Upload page should return to when the student is done.
   const [uploadReturn, setUploadReturn] = useState<View>('landing');
@@ -91,6 +91,21 @@ function Root() {
 
   return (
     <>
+      {welcomeEmailStatus === 'failed' && (
+        <div
+          role="alert"
+          className="fixed left-1/2 top-3 z-50 flex w-[min(94vw,42rem)] -translate-x-1/2 items-center justify-between gap-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 shadow-lg ring-1 ring-red-200"
+        >
+          <span>{t('auth.welcomeEmailFailed')}</span>
+          <button
+            type="button"
+            onClick={() => void retryWelcomeEmail()}
+            className="shrink-0 font-semibold underline"
+          >
+            {t('auth.retryWelcomeEmail')}
+          </button>
+        </div>
+      )}
       <div ref={appShellRef} className="min-h-screen bg-gradient-to-br from-indigo-700 via-blue-700 to-cyan-600">
         {view === 'upload' ? (
           <UploadNotesPage

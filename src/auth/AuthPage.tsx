@@ -79,12 +79,15 @@ export function AuthPage() {
   const { t } = useI18n();
   const {
     configured,
+    pendingConfirmationEmail,
     passwordRecovery,
     signUp,
     signIn,
+    resendSignupConfirmation,
     requestPasswordReset,
     updatePassword,
     cancelPasswordReset,
+    clearPendingConfirmation,
   } = useAuth();
 
   const [mode, setMode] = useState<Mode>('signup');
@@ -95,6 +98,8 @@ export function AuthPage() {
   const [error, setError] = useState<MsgSpec | null>(null);
   const [notice, setNotice] = useState<NoticeSpec | null>(null);
   const [busy, setBusy] = useState(false);
+  const [localConfirmationEmail, setLocalConfirmationEmail] = useState<string | null>(null);
+  const confirmationEmail = pendingConfirmationEmail ?? localConfirmationEmail;
 
   // Map a thrown error to a translation spec by its typed code; never leak raw
   // upstream text. Translation happens at render time so it follows the UI language.
@@ -150,10 +155,39 @@ export function AuthPage() {
       }
       // On successful login/signup the app re-renders past the auth gate.
     } catch (err) {
+      if (mode === 'login' && isAuthError(err) && err.code === 'email_not_confirmed') {
+        setLocalConfirmationEmail(email.trim().toLowerCase());
+        setPassword('');
+        setError(null);
+        return;
+      }
       setError(errorSpec(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleResendConfirmation() {
+    if (!confirmationEmail) return;
+    resetMessages();
+    setBusy(true);
+    try {
+      await resendSignupConfirmation(confirmationEmail);
+      setNotice({ key: 'auth.confirmationResent', email: confirmationEmail });
+    } catch (err) {
+      setError(errorSpec(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function useDifferentEmail() {
+    if (confirmationEmail) setEmail(confirmationEmail);
+    setLocalConfirmationEmail(null);
+    clearPendingConfirmation();
+    setPassword('');
+    setMode('signup');
+    resetMessages();
   }
 
   function switchMode(next: Mode) {
@@ -168,6 +202,40 @@ export function AuthPage() {
     return (
       <Shell>
         <AuthSetupNotice />
+      </Shell>
+    );
+  }
+
+  if (confirmationEmail) {
+    return (
+      <Shell>
+        <div className="text-center">
+          <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleConfirm')}</h1>
+          <p className="mt-2 text-slate-500">{t('auth.confirmationBody')}</p>
+          <p className="mt-2 text-sm text-brand-navy">
+            {t('auth.confirmationSentTo')} <span className="font-semibold">{confirmationEmail}</span>
+          </p>
+        </div>
+        {notice && <Banner tone="success">{renderNotice()}</Banner>}
+        {error && <Banner tone="error">{renderMsg(error)}</Banner>}
+        <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <button
+            type="button"
+            onClick={() => void handleResendConfirmation()}
+            disabled={busy}
+            className="flex w-full items-center justify-center rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
+          >
+            {busy ? t('auth.pleaseWait') : t('auth.resendConfirmation')}
+          </button>
+          <button
+            type="button"
+            onClick={useDifferentEmail}
+            disabled={busy}
+            className="mt-4 w-full text-sm font-semibold text-teal-700 hover:text-teal-800 disabled:opacity-60"
+          >
+            {t('auth.useDifferentEmail')}
+          </button>
+        </div>
       </Shell>
     );
   }

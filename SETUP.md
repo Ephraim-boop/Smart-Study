@@ -192,7 +192,7 @@ const subscription = useSubscription();
 Add Tailwind directives to your global CSS (e.g. `@tailwind base;` …) and include
 `src/subscription/**/*.{ts,tsx}` in `tailwind.config.js` content (already set).
 
-### Step 6 — Enable real Authentication (email verification codes)
+### Step 6 — Enable real Authentication (confirmation links + welcome email)
 The app is **gated behind Supabase Auth** — no features are visible until a
 student is signed in. It uses **only** real Supabase Auth: there is no demo /
 browser-only fallback, so if this step is incomplete the app shows a "not
@@ -203,32 +203,38 @@ configured" screen rather than a fake login.
    by the `handle_new_user` trigger) with **RLS so each user sees/edits only
    their own profile**.
 2. Supabase dashboard → **Authentication → Sign In / Providers → Email**:
-   enable email/password and
-   turn **"Confirm email" OFF** to let new users access the account without an
-   email code or confirmation link.
+   enable email/password and turn **"Confirm email" ON** so new users must
+   verify their email before signing in.
 3. Keep Supabase Auth's rate limits enabled to protect account creation and
    login endpoints.
-4. **Authentication → URL Configuration**: set **Site URL** to your app origin
-   (e.g. `http://localhost:5173` in dev, your domain in prod) and add the same
-   origin to **Redirect URLs** — used by password-reset links.
-5. Configure custom **SMTP** under Authentication if password-reset emails
-   must reach users. Supabase's default sender is restricted and rate-limited.
-6. Sign up with a full name, email, and password; the account should open
-   immediately. Returning users log in with email and password. Password reset
-   remains available.
+4. Under **Authentication → Email Templates → Confirm signup**, include
+   `{{ .ConfirmationURL }}` as the confirmation link. The user returns to the
+   app after confirming.
+5. **Authentication → URL Configuration**: set **Site URL** to your app origin
+   and add it to **Redirect URLs**. For GitHub Pages, include
+   `https://ephraim-boop.github.io/Smart-Study/`; also allow
+   `http://localhost:5173/` for local development.
+6. To send the follow-up welcome email, run
+   `supabase/migrations/0012_welcome_email_delivery.sql` after migrations
+   0001–0011, then deploy `supabase/functions/send-welcome-email`.
+7. Set the Edge Function secrets `RESEND_API_KEY`, `WELCOME_EMAIL_FROM`, and
+   `WELCOME_APP_URL`. `WELCOME_EMAIL_FROM` must use a domain verified in Resend.
+   The function verifies the signed-in Supabase user and confirmed-email status;
+   the Resend key stays server-side.
+8. Configure Supabase **custom SMTP** with the same verified Resend sender
+   domain so confirmation links reach users. Resend SMTP uses host
+   `smtp.resend.com`, port `465`, username `resend`, and the Resend API key as
+   password. Never put that key in the frontend or chat.
 
-Existing accounts created while email confirmation was enabled may still be
-unconfirmed and unable to log in. Confirm those accounts in Supabase before
-expecting the new instant-signup behavior.
-
-Handled for you: duplicate email, unconfirmed legacy accounts, weak password,
+Handled for you: duplicate email, unconfirmed accounts, weak password,
 rate-limiting, and network errors each show a clear message. Sessions persist
 and auto-refresh; **Log out** (navbar) ends them.
 
 #### Testing authentication once configured
-- Sign up with a new email/password → the app opens immediately, without an email confirmation screen.
-- Log in with the new email/password after signing out → the app opens.
-- Try an existing account created before confirmation was disabled; confirm it in Supabase if login is rejected.
+- Sign up with a new email/password → receive the confirmation link and remain outside the dashboard.
+- Open the link → the app signs in and sends one welcome email.
+- Sign in again → no duplicate welcome email is sent.
+- Log in with an unconfirmed account → access is denied.
 - Forgot password → email link → set new password → signed in.
 - A second user cannot read the first user's profile (RLS returns no row).
 
