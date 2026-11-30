@@ -31,7 +31,6 @@ interface AuthContextValue {
   loading: boolean;
 
   pendingConfirmationEmail: string | null;
-  authCallbackError: 'expired' | 'failed' | null;
   /** True when the user arrived via a password-reset link (recovery session). */
   passwordRecovery: boolean;
 
@@ -78,24 +77,6 @@ function clearStoredPendingConfirmation(): void {
   }
 }
 
-function getAuthCallbackError(): 'expired' | 'failed' | null {
-  if (typeof window === 'undefined') return null;
-  const query = new URLSearchParams(window.location.search);
-  const fragment = new URLSearchParams(window.location.hash.slice(1));
-  const error = query.get('error') ?? fragment.get('error');
-  const code = query.get('error_code') ?? fragment.get('error_code');
-  const description = query.get('error_description') ?? fragment.get('error_description');
-  if (!error && !code && !description) return null;
-  if (
-    code === 'otp_expired' ||
-    code === 'email_not_confirmed' ||
-    /expired|invalid|already been used/i.test(description ?? '')
-  ) {
-    return 'expired';
-  }
-  return 'failed';
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const configured = useMemo(() => isAuthConfigured(), []);
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -103,9 +84,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(
     getPendingConfirmationEmail,
-  );
-  const [authCallbackError, setAuthCallbackError] = useState<'expired' | 'failed' | null>(
-    getAuthCallbackError,
   );
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
@@ -143,7 +121,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (event === 'SIGNED_IN') {
         setPendingConfirmationEmail(null);
-        setAuthCallbackError(null);
         clearStoredPendingConfirmation();
       }
       setUser(u);
@@ -237,7 +214,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         loading,
         pendingConfirmationEmail,
-        authCallbackError,
         passwordRecovery,
         signUp,
         signIn,

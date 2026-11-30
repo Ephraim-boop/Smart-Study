@@ -80,7 +80,6 @@ export function AuthPage() {
   const {
     configured,
     pendingConfirmationEmail,
-    authCallbackError,
     passwordRecovery,
     signUp,
     signIn,
@@ -226,11 +225,6 @@ export function AuthPage() {
             {t('auth.confirmationSentTo')} <span className="font-semibold">{confirmationEmail}</span>
           </p>
         </div>
-        {authCallbackError && (
-          <Banner tone="error">
-            {t(authCallbackError === 'expired' ? 'auth.confirmationLinkExpired' : 'auth.confirmationLinkFailed')}
-          </Banner>
-        )}
         {notice && <Banner tone="success">{renderNotice()}</Banner>}
         {error && <Banner tone="error">{renderMsg(error)}</Banner>}
         <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -290,12 +284,6 @@ export function AuthPage() {
         <h1 className="font-serif text-3xl font-bold text-brand-navy sm:text-4xl">{title}</h1>
         <p className="mt-2 text-slate-500">{subtitle}</p>
       </div>
-
-      {authCallbackError && (
-        <Banner tone="error">
-          {t(authCallbackError === 'expired' ? 'auth.confirmationLinkExpired' : 'auth.confirmationLinkFailed')}
-        </Banner>
-      )}
 
       {/* Sign Up / Log In toggle — hidden during forgot/reset flows */}
       {!isRecovery && mode !== 'forgot' && mode !== 'sent' && (
