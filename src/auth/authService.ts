@@ -11,16 +11,15 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * only because every privileged action is guarded by RLS / SECURITY DEFINER
  * functions on the server.
  *
- * Flows implemented: email+password sign up, email confirmation, log in, log
- * out, account deletion, resend confirmation, password reset (request +
- * completion), and the user's private profile row (id = auth.users.id) created
- * by a DB trigger.
+ * Flows implemented: email+password sign up and sign-in, log out, password
+ * reset (request + completion), and the user's private profile row
+ * (id = auth.users.id) created by a DB trigger.
  */
 
 export interface AuthUser {
   id: string;
   email: string;
-  /** False until the student clicks the confirmation link in their email. */
+  /** Whether Supabase currently considers this email confirmed. */
   emailConfirmed: boolean;
 }
 
@@ -48,13 +47,14 @@ export class AuthError extends Error {
   code:
     | 'invalid_credentials'
     | 'email_not_confirmed'
+    | 'email_confirmation_required'
     | 'email_taken'
     | 'weak_password'
     | 'rate_limited'
     | 'network'
     | 'enter_email'
+    | 'enter_full_name'
     | 'password_short'
-    | 'enter_email_password'
     | 'new_password_short'
     | 'unknown';
   constructor(message: string, code: AuthError['code']) {
@@ -169,17 +169,12 @@ export function onAuthChange(
   return () => data.subscription.unsubscribe();
 }
 
-// ---- sign up / confirm ---------------------------------------------------
+// ---- sign up ------------------------------------------------------------
 
-export interface SignUpResult {
-  user: AuthUser | null;
-  /** True when Supabase requires email confirmation before a session exists. */
-  requiresEmailConfirmation: boolean;
-}
-
-export async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
+export async function signUp(email: string, password: string, fullName?: string): Promise<AuthUser> {
   const clean = normalizeEmail(email);
   if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  if (!fullName?.trim()) throw new AuthError('Enter your full name.', 'enter_full_name');
   if (password.length < 6) {
     throw new AuthError('Your password must be at least 6 characters.', 'password_short');
   }
@@ -190,33 +185,36 @@ export async function signUp(email: string, password: string, fullName?: string)
     options: { data: { full_name: fullName?.trim() || null } },
   });
   if (error) throw toAuthError(error);
-  return {
-    user: data.user ? mapUser(data.user) : null,
-    // No session means Supabase is waiting on email confirmation.
-    requiresEmailConfirmation: !data.session,
-  };
-}
-
-/** Resend the confirmation email. Returns a message safe to show the user. */
-export async function resendConfirmation(email: string): Promise<string> {
-  const clean = normalizeEmail(email);
-  const sb = requireClient();
-  const { error } = await sb.auth.resend({ type: 'signup', email: clean });
-  if (error) throw toAuthError(error);
-  return `We sent a new confirmation link to ${clean}.`;
+  if (!data.session || !data.user) {
+    throw new AuthError(
+      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
+      'email_confirmation_required',
+    );
+  }
+  const user = mapUser(data.user);
+  if (!user.emailConfirmed) {
+    throw new AuthError(
+      'Disable email confirmation in Supabase Auth to let users access their account immediately.',
+      'email_confirmation_required',
+    );
+  }
+  return user;
 }
 
 // ---- log in / log out ----------------------------------------------------
 
 export async function signIn(email: string, password: string): Promise<AuthUser> {
   const clean = normalizeEmail(email);
-  if (!clean || !password) {
-    throw new AuthError('Enter your email and password.', 'enter_email_password');
-  }
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
   const sb = requireClient();
   const { data, error } = await sb.auth.signInWithPassword({ email: clean, password });
   if (error) throw toAuthError(error);
-  return mapUser(data.user);
+  if (!data.user) throw new AuthError('Incorrect email or password.', 'invalid_credentials');
+  const user = mapUser(data.user);
+  if (!user.emailConfirmed) {
+    throw new AuthError('Please confirm your email address before logging in.', 'email_not_confirmed');
+  }
+  return user;
 }
 
 export async function signOut(): Promise<void> {

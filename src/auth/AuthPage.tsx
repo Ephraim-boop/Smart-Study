@@ -80,14 +80,11 @@ export function AuthPage() {
   const {
     configured,
     passwordRecovery,
-    pendingVerificationEmail,
     signUp,
     signIn,
-    resendVerification,
     requestPasswordReset,
     updatePassword,
     cancelPasswordReset,
-    clearPendingVerification,
   } = useAuth();
 
   const [mode, setMode] = useState<Mode>('signup');
@@ -98,12 +95,6 @@ export function AuthPage() {
   const [error, setError] = useState<MsgSpec | null>(null);
   const [notice, setNotice] = useState<NoticeSpec | null>(null);
   const [busy, setBusy] = useState(false);
-
-  // Local verify email: set when a login fails with "email not confirmed".
-  const [localVerifyEmail, setLocalVerifyEmail] = useState<string | null>(null);
-  const verifyEmail = pendingVerificationEmail ?? localVerifyEmail;
-  // Remembered so we can VERIFY confirmation when the user taps "I've confirmed".
-  const [pendingPassword, setPendingPassword] = useState<string | null>(null);
 
   // Map a thrown error to a translation spec by its typed code; never leak raw
   // upstream text. Translation happens at render time so it follows the UI language.
@@ -148,8 +139,6 @@ export function AuthPage() {
       }
       if (mode === 'signup') {
         await signUp(email, password, fullName);
-        // Keep the password so the confirm screen can verify the click for real.
-        setPendingPassword(password);
         setEmail('');
         setPassword('');
       } else if (mode === 'login') {
@@ -161,61 +150,7 @@ export function AuthPage() {
       }
       // On successful login/signup the app re-renders past the auth gate.
     } catch (err) {
-      if (isAuthError(err) && err.code === 'email_not_confirmed') {
-        setLocalVerifyEmail(email.trim().toLowerCase());
-        setPendingPassword(password);
-        return;
-      }
       setError(errorSpec(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResend() {
-    if (!verifyEmail) return;
-    resetMessages();
-    setBusy(true);
-    try {
-      await resendVerification(verifyEmail);
-      setNotice({ key: 'auth.errors.resendSent', email: verifyEmail });
-    } catch (err) {
-      setError(isAuthError(err) ? errorSpec(err) : { key: 'auth.couldNotResend' });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // "I've confirmed" — verify for real by attempting a login. If the email is
-  // still unconfirmed, Supabase rejects it and we show a red message.
-  async function handleConfirmed() {
-    resetMessages();
-    const targetEmail = verifyEmail;
-    if (!targetEmail) {
-      setMode('login');
-      return;
-    }
-    if (!pendingPassword) {
-      // No remembered password (e.g. after a refresh) — ask them to log in.
-      setLocalVerifyEmail(null);
-      clearPendingVerification();
-      setMode('login');
-      setError({ key: 'auth.loginToContinue' });
-      return;
-    }
-    setBusy(true);
-    try {
-      await signIn(targetEmail, pendingPassword);
-      // Success → the email really was confirmed; the app re-renders past the gate.
-      setPendingPassword(null);
-      setLocalVerifyEmail(null);
-      clearPendingVerification();
-    } catch (err) {
-      if (isAuthError(err) && err.code === 'email_not_confirmed') {
-        setError({ key: 'auth.needToConfirmEmail' });
-      } else {
-        setError(errorSpec(err));
-      }
     } finally {
       setBusy(false);
     }
@@ -226,44 +161,6 @@ export function AuthPage() {
     resetMessages();
     setPassword('');
     setConfirmPassword('');
-  }
-
-  // ---- verification "check your email" screen ----
-  if (configured && verifyEmail) {
-    return (
-      <Shell>
-        <div className="text-center">
-          <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleConfirm')}</h1>
-          <p className="mt-2 text-slate-500">
-            {t('auth.confirmEmailBody1')}{' '}
-            <span className="font-semibold text-brand-navy">{verifyEmail}</span>.{' '}
-            {t('auth.confirmEmailBody2')}
-          </p>
-        </div>
-
-        {notice && <Banner tone="success">{renderNotice()}</Banner>}
-        {error && <Banner tone="error">{renderMsg(error)}</Banner>}
-
-        <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <button
-            type="button"
-            onClick={() => void handleResend()}
-            disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
-          >
-            {busy ? t('auth.sending') : t('auth.resendEmail')}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleConfirmed()}
-            disabled={busy}
-            className="mt-3 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-brand-navy transition hover:bg-slate-50 disabled:opacity-60"
-          >
-            {busy ? t('auth.checking') : t('auth.confirmedBackToLogin')}
-          </button>
-        </div>
-      </Shell>
-    );
   }
 
   // ---- not configured: honest setup steps, never a fake login ----
@@ -330,13 +227,14 @@ export function AuthPage() {
       <form onSubmit={handleSubmit} className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         {mode === 'signup' && !isRecovery && (
           <label className="block text-sm font-medium text-brand-navy">
-            {t('auth.fullName')} <span className="font-normal text-slate-400">{t('auth.optional')}</span>
+            {t('auth.fullName')}
             <input
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               autoComplete="name"
               placeholder={t('auth.fullNamePlaceholder')}
+              required
               className={inputCls}
             />
           </label>

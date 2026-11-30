@@ -192,7 +192,7 @@ const subscription = useSubscription();
 Add Tailwind directives to your global CSS (e.g. `@tailwind base;` …) and include
 `src/subscription/**/*.{ts,tsx}` in `tailwind.config.js` content (already set).
 
-### Step 6 — Enable real Authentication (email + password)
+### Step 6 — Enable real Authentication (email verification codes)
 The app is **gated behind Supabase Auth** — no features are visible until a
 student is signed in. It uses **only** real Supabase Auth: there is no demo /
 browser-only fallback, so if this step is incomplete the app shows a "not
@@ -202,26 +202,33 @@ configured" screen rather than a fake login.
    `public.profiles` a private row per user (`id = auth.users.id`, auto-created
    by the `handle_new_user` trigger) with **RLS so each user sees/edits only
    their own profile**.
-2. Supabase dashboard → **Authentication → Providers → Email**: enable it.
-   Keep **"Confirm email" ON** to require email verification.
-3. **Authentication → URL Configuration**: set **Site URL** to your app origin
+2. Supabase dashboard → **Authentication → Sign In / Providers → Email**:
+   enable email/password and
+   turn **"Confirm email" OFF** to let new users access the account without an
+   email code or confirmation link.
+3. Keep Supabase Auth's rate limits enabled to protect account creation and
+   login endpoints.
+4. **Authentication → URL Configuration**: set **Site URL** to your app origin
    (e.g. `http://localhost:5173` in dev, your domain in prod) and add the same
-   origin to **Redirect URLs** — used by the confirmation and password-reset
-   links.
-4. (Production) configure **SMTP** under Authentication so emails actually send.
-5. Sign up with a real address, click the confirmation link, then log in. Use
-   **Forgot password?** on the login screen to test the secure reset flow (the
-   link returns to the app and opens a "choose a new password" form).
+   origin to **Redirect URLs** — used by password-reset links.
+5. Configure custom **SMTP** under Authentication if password-reset emails
+   must reach users. Supabase's default sender is restricted and rate-limited.
+6. Sign up with a full name, email, and password; the account should open
+   immediately. Returning users log in with email and password. Password reset
+   remains available.
 
-Handled for you: duplicate email, invalid credentials, unverified email, weak
-password, rate-limiting, and network errors each show a clear message. Sessions
-persist and auto-refresh; **Log out** (navbar) ends them.
+Existing accounts created while email confirmation was enabled may still be
+unconfirmed and unable to log in. Confirm those accounts in Supabase before
+expecting the new instant-signup behavior.
+
+Handled for you: duplicate email, unconfirmed legacy accounts, weak password,
+rate-limiting, and network errors each show a clear message. Sessions persist
+and auto-refresh; **Log out** (navbar) ends them.
 
 #### Testing authentication once configured
-- Sign up → "Confirm your email" screen appears → link confirms the account →
-  log in reveals the app.
-- Log in with wrong password → "Incorrect email or password."
-- Log in before confirming → "Please confirm your email address…" + resend.
+- Sign up with a new email/password → the app opens immediately, without an email confirmation screen.
+- Log in with the new email/password after signing out → the app opens.
+- Try an existing account created before confirmation was disabled; confirm it in Supabase if login is rejected.
 - Forgot password → email link → set new password → signed in.
 - A second user cannot read the first user's profile (RLS returns no row).
 
