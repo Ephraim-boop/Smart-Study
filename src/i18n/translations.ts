@@ -227,6 +227,11 @@ export const en = {
     confirmationSentTo: 'Link sent to',
     resendConfirmation: 'Resend confirmation email',
     confirmationResent: 'We sent another confirmation link to',
+    continueToSignIn: 'Continue to sign in',
+    confirmationLinkExpired:
+      'This confirmation link has expired or was already used. Try signing in; if your email is not confirmed, request a new link.',
+    confirmationLinkFailed:
+      "We couldn't complete email confirmation. Try the latest confirmation email, then sign in.",
     useDifferentEmail: 'Use a different email address',
     // fields
     fullName: 'Full name',
@@ -799,6 +804,11 @@ export const fr: Dict = {
     confirmationSentTo: 'Lien envoyé à',
     resendConfirmation: 'Renvoyer l’e-mail de confirmation',
     confirmationResent: 'Nous avons renvoyé un lien de confirmation à',
+    continueToSignIn: 'Continuer vers la connexion',
+    confirmationLinkExpired:
+      'Ce lien de confirmation a expiré ou a déjà été utilisé. Essayez de vous connecter ; si votre e-mail n’est pas confirmé, demandez un nouveau lien.',
+    confirmationLinkFailed:
+      'La confirmation de l’e-mail a échoué. Utilisez le lien le plus récent, puis connectez-vous.',
     useDifferentEmail: 'Utiliser une autre adresse e-mail',
     fullName: 'Nom complet',
     optional: '(facultatif)',

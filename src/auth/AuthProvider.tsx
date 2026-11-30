@@ -31,6 +31,7 @@ interface AuthContextValue {
   loading: boolean;
 
   pendingConfirmationEmail: string | null;
+  authCallbackError: 'expired' | 'failed' | null;
   /** True when the user arrived via a password-reset link (recovery session). */
   passwordRecovery: boolean;
 
@@ -46,13 +47,66 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const PENDING_CONFIRMATION_KEY = 'studysmart.pendingConfirmationEmail';
+const PENDING_CONFIRMATION_MAX_AGE = 24 * 60 * 60 * 1000;
+
+function getPendingConfirmationEmail(): string | null {
+  try {
+    const stored = window.localStorage.getItem(PENDING_CONFIRMATION_KEY);
+    if (!stored) return null;
+    const pending = JSON.parse(stored) as { email?: unknown; savedAt?: unknown };
+    if (
+      typeof pending.email === 'string' &&
+      typeof pending.savedAt === 'number' &&
+      Date.now() >= pending.savedAt &&
+      Date.now() - pending.savedAt < PENDING_CONFIRMATION_MAX_AGE
+    ) {
+      return pending.email;
+    }
+    clearStoredPendingConfirmation();
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredPendingConfirmation(): void {
+  try {
+    window.localStorage.removeItem(PENDING_CONFIRMATION_KEY);
+  } catch {
+    // Storage may be unavailable in private browsing; in-memory state still works.
+  }
+}
+
+function getAuthCallbackError(): 'expired' | 'failed' | null {
+  if (typeof window === 'undefined') return null;
+  const query = new URLSearchParams(window.location.search);
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  const error = query.get('error') ?? fragment.get('error');
+  const code = query.get('error_code') ?? fragment.get('error_code');
+  const description = query.get('error_description') ?? fragment.get('error_description');
+  if (!error && !code && !description) return null;
+  if (
+    code === 'otp_expired' ||
+    code === 'email_not_confirmed' ||
+    /expired|invalid|already been used/i.test(description ?? '')
+  ) {
+    return 'expired';
+  }
+  return 'failed';
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const configured = useMemo(() => isAuthConfigured(), []);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(
+    getPendingConfirmationEmail,
+  );
+  const [authCallbackError, setAuthCallbackError] = useState<'expired' | 'failed' | null>(
+    getAuthCallbackError,
+  );
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   // Bootstrap the session + keep it in sync, only when Supabase is configured.
@@ -85,8 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false);
         setPendingConfirmationEmail(null);
+        clearStoredPendingConfirmation();
       }
-      if (event === 'SIGNED_IN') setPendingConfirmationEmail(null);
+      if (event === 'SIGNED_IN') {
+        setPendingConfirmationEmail(null);
+        setAuthCallbackError(null);
+        clearStoredPendingConfirmation();
+      }
       setUser(u);
       if (u) void fetchProfile(u.id).then((p) => active && setProfile(p)).catch(() => undefined);
       else setProfile(null);
@@ -101,11 +160,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = useCallback(async (email: string, password: string, fullName?: string) => {
     const result = await apiSignUp(email, password, fullName);
     if (result.requiresEmailConfirmation) {
-      setPendingConfirmationEmail(email.trim().toLowerCase());
+      const cleanEmail = email.trim().toLowerCase();
+      setPendingConfirmationEmail(cleanEmail);
+      try {
+        window.localStorage.setItem(
+          PENDING_CONFIRMATION_KEY,
+          JSON.stringify({ email: cleanEmail, savedAt: Date.now() }),
+        );
+      } catch {
+        // Storage may be unavailable; the current confirmation screen still works.
+      }
       return;
     }
     setUser(result.user);
     setPendingConfirmationEmail(null);
+    clearStoredPendingConfirmation();
     const p = await fetchProfile(result.user.id).catch(() => null);
     setProfile(p);
   }, []);
@@ -114,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const u = await apiSignIn(email, password);
     setUser(u);
     setPendingConfirmationEmail(null);
+    clearStoredPendingConfirmation();
     const p = await fetchProfile(u.id).catch(() => null);
     setProfile(p);
   }, []);
@@ -156,6 +226,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearPendingConfirmation = useCallback(() => {
     setPendingConfirmationEmail(null);
+    clearStoredPendingConfirmation();
   }, []);
 
   return (
@@ -166,6 +237,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         loading,
         pendingConfirmationEmail,
+        authCallbackError,
         passwordRecovery,
         signUp,
         signIn,
