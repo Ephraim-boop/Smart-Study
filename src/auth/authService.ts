@@ -163,7 +163,10 @@ function toAuthError(error: unknown): AuthError {
     msg.includes('smtp') ||
     msg.includes('email delivery')
   ) {
-    return new AuthError('Supabase Auth could not deliver the verification email. Check its email provider settings.', 'email_delivery');
+    return new AuthError(
+      'Email delivery failed. The Resend testing sender can only email the Resend account owner. Verify a domain or configure valid custom SMTP.',
+      'email_delivery',
+    );
   }
   if (
     msg.includes('database error saving new user') ||
