@@ -131,8 +131,8 @@ workflow, the custom domain must also be set in repository **Settings → Pages*
    - `supabase/migrations/0003_subscription_rls.sql`
    - `supabase/migrations/0007_auth_profiles.sql` (private `profiles` row per student + auto-create trigger)
    - `supabase/migrations/0008_note_storage.sql` (private `student-notes` Storage bucket + per-student policies)
-   - `supabase/migrations/0009_study_notes.sql` (private saved study notes)
    - `supabase/migrations/0010_assignment_chats.sql` (private assignment chat history)
+   - `supabase/migrations/0011_remove_study_notes.sql` (remove legacy study notes)
    - `supabase/seed.sql`
    (Or use the CLI: `supabase db push` after copying migrations into
    `supabase/migrations`.)
@@ -192,43 +192,64 @@ const subscription = useSubscription();
 Add Tailwind directives to your global CSS (e.g. `@tailwind base;` …) and include
 `src/subscription/**/*.{ts,tsx}` in `tailwind.config.js` content (already set).
 
-### Step 6 — Enable real Authentication (confirmation links)
-The app is **gated behind Supabase Auth** — no features are visible until a
-student is signed in. It uses **only** real Supabase Auth: there is no demo /
-browser-only fallback, so if this step is incomplete the app shows a "not
-configured" screen rather than a fake login.
+### Step 6 — Enable Supabase email OTP authentication
+The app uses Supabase Auth directly for signup, email delivery, OTP verification,
+login, and password reset. The dashboard is shown only after Supabase confirms
+the email. There is no custom-generated or browser-generated verification code.
 
-1. Run `supabase/migrations/0007_auth_profiles.sql` (after 0001–0003). It gives
-   `public.profiles` a private row per user (`id = auth.users.id`, auto-created
-   by the `handle_new_user` trigger) with **RLS so each user sees/edits only
-   their own profile**.
-2. Supabase dashboard → **Authentication → Sign In / Providers → Email**:
-   enable email/password and turn **"Confirm email" ON** so new users must
-   verify their email before signing in.
-3. Keep Supabase Auth's rate limits enabled to protect account creation and
-   login endpoints.
-4. Under **Authentication → Email Templates → Confirm signup**, include
-   `{{ .ConfirmationURL }}` as the confirmation link. The user returns to the
-   app after confirming.
-5. **Authentication → URL Configuration**: set **Site URL** to your app origin
-   and add it to **Redirect URLs**. For GitHub Pages, include
-   `https://ephraim-boop.github.io/Smart-Study/`; also allow
-   `http://localhost:5173/` for local development.
-6. Configure Supabase **custom SMTP** with a verified sender
-   domain so confirmation links reach users. Resend SMTP uses host
-   `smtp.resend.com`, port `465`, username `resend`, and the Resend API key as
-   password. Never put that key in the frontend or chat.
+1. Apply `supabase/migrations/0007_auth_profiles.sql`. Its `auth.users` trigger
+   creates one private `public.profiles` row for each new account and copies
+   `raw_user_meta_data.full_name`. The row is keyed by the auth user ID, and the
+   migration backfills existing users without deleting data.
+2. In Supabase **Authentication → Sign In / Providers → Email**, enable the Email
+   provider, allow new users to sign up, and keep email confirmation enabled.
+   The auth user is created as unconfirmed at signup; the app withholds access
+   until `verifyOtp` confirms the email. Leave Supabase's rate limits enabled.
+3. In **Authentication → Email Templates → Confirm signup**, use Supabase's
+   generated token (`{{ .Token }}`) in the message so the student receives the
+   six-digit code that the app's verification screen accepts. Do not replace it
+   with a hardcoded code or an app-generated value.
+4. Configure **Authentication → URL Configuration**. Set the Site URL to the
+   deployed app origin and add it to Redirect URLs. For GitHub Pages, include
+   `https://ephraim-boop.github.io/Smart-Study/` and `http://localhost:5173/`.
+   Keep email OTP expiry and Auth rate limits enabled.
+5. Supabase's built-in email service is suitable for initial development but is
+   heavily rate-limited and restricts recipients to addresses associated with
+   the project/team; it is not a general production mail service. If it rejects
+   a recipient, use SMTP configured in **Authentication → SMTP Settings**. This
+   app continues to use Supabase Auth, so Resend can be connected later as
+   custom SMTP with its host, port, username, password, and sender address. Keep
+   SMTP credentials only in Supabase settings—never in `VITE_` variables or
+   frontend code.
+6. Confirm `VITE_SUPABASE_URL` is the complete project URL
+   (`https://<project-ref>.supabase.co`) and `VITE_SUPABASE_ANON_KEY` is the
+   public anon/publishable key from Project Settings → API. Never put a
+   `service_role` or secret key in the browser environment. Restart the dev
+   server after changing environment variables.
 
-Handled for you: duplicate email, unconfirmed accounts, weak password,
-rate-limiting, and network errors each show a clear message. Sessions persist
-and auto-refresh; **Log out** (navbar) ends them.
+#### If account creation fails
+- **Invalid project URL/key:** check both frontend environment values and
+  rebuild/restart. The browser only needs the public anon/publishable key.
+- **Verification email was not delivered:** inspect Supabase **Authentication
+  → Logs** and SMTP/provider settings. The built-in sender's recipient
+  restrictions and low rate limit can reject otherwise valid addresses.
+- **Auth database/profile failure:** apply `0007_auth_profiles.sql` and inspect
+  the `on_auth_user_created` trigger and Supabase Auth logs. Do not insert
+  profiles from the browser; RLS intentionally has no client insert policy.
+- **Invalid or expired OTP / too many attempts:** request a new code after the
+  cooldown or Supabase's rate-limit window.
 
 #### Testing authentication once configured
-- Sign up with a new email/password → receive the confirmation link and remain outside the dashboard.
-- Open the link → the app signs in.
-- Log in with an unconfirmed account → access is denied.
-- Forgot password → email link → set new password → signed in.
-- A second user cannot read the first user's profile (RLS returns no row).
+- Register with a new email, name, and password; confirm the real Supabase
+  verification email arrives and contains its generated OTP.
+- Submit an incorrect code and confirm no dashboard is shown; submit the actual
+  code and confirm the email and profile are saved before reaching Welcome.
+- Log out and back in with the new account. Confirm an unverified account
+  cannot access the app and that the resend button observes its cooldown.
+- Check an existing email, invalid email, weak password, and email delivery
+  failure; the UI should show safe, specific errors without exposing secrets.
+- A second user must not be able to read the first user's profile (RLS returns
+  no row).
 
 ---
 

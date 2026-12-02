@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRightIcon, EyeIcon, EyeOffIcon, LogoIcon } from '../components/icons';
 import { AuthError, type AuthError as AuthErrorType } from './authService';
 import { useAuth } from './AuthProvider';
@@ -81,9 +81,10 @@ export function AuthPage() {
     configured,
     pendingConfirmationEmail,
     passwordRecovery,
-    signUp,
+    requestSignupOtp,
+    completeSignupOtp,
     signIn,
-    resendSignupConfirmation,
+    resendSignupOtp,
     requestPasswordReset,
     updatePassword,
     cancelPasswordReset,
@@ -95,11 +96,19 @@ export function AuthPage() {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
   const [error, setError] = useState<MsgSpec | null>(null);
   const [notice, setNotice] = useState<NoticeSpec | null>(null);
   const [busy, setBusy] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [localConfirmationEmail, setLocalConfirmationEmail] = useState<string | null>(null);
   const confirmationEmail = pendingConfirmationEmail ?? localConfirmationEmail;
+
+  useEffect(() => {
+    if (resendCooldown === 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   // Map a thrown error to a translation spec by its typed code; never leak raw
   // upstream text. Translation happens at render time so it follows the UI language.
@@ -143,9 +152,13 @@ export function AuthPage() {
         return; // provider clears recovery + signs the user in on success
       }
       if (mode === 'signup') {
-        await signUp(email, password, fullName);
-        setEmail('');
+        await requestSignupOtp(email, password, fullName);
+        const cleanEmail = email.trim().toLowerCase();
+        setLocalConfirmationEmail(cleanEmail);
+        setVerificationCode('');
         setPassword('');
+        setResendCooldown(60);
+        setNotice({ key: 'auth.otpSent', email: cleanEmail });
       } else if (mode === 'login') {
         await signIn(email, password);
       } else if (mode === 'forgot') {
@@ -157,7 +170,7 @@ export function AuthPage() {
     } catch (err) {
       if (mode === 'login' && isAuthError(err) && err.code === 'email_not_confirmed') {
         setLocalConfirmationEmail(email.trim().toLowerCase());
-        setPassword('');
+        setVerificationCode('');
         setError(null);
         return;
       }
@@ -172,8 +185,25 @@ export function AuthPage() {
     resetMessages();
     setBusy(true);
     try {
-      await resendSignupConfirmation(confirmationEmail);
-      setNotice({ key: 'auth.confirmationResent', email: confirmationEmail });
+      await resendSignupOtp(confirmationEmail);
+      setVerificationCode('');
+      setResendCooldown(60);
+      setNotice({ key: 'auth.otpSent', email: confirmationEmail });
+    } catch (err) {
+      setError(errorSpec(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifySignupOtp(e: FormEvent) {
+    e.preventDefault();
+    if (!confirmationEmail) return;
+    resetMessages();
+    setBusy(true);
+    try {
+      await completeSignupOtp(confirmationEmail, verificationCode);
+      setLocalConfirmationEmail(null);
     } catch (err) {
       setError(errorSpec(err));
     } finally {
@@ -186,6 +216,8 @@ export function AuthPage() {
     setLocalConfirmationEmail(null);
     clearPendingConfirmation();
     setPassword('');
+    setVerificationCode('');
+    setResendCooldown(0);
     setMode('signup');
     resetMessages();
   }
@@ -195,6 +227,7 @@ export function AuthPage() {
     setLocalConfirmationEmail(null);
     clearPendingConfirmation();
     setPassword('');
+    setVerificationCode('');
     setMode('login');
     resetMessages();
   }
@@ -220,29 +253,60 @@ export function AuthPage() {
       <Shell>
         <div className="text-center">
           <h1 className="font-serif text-3xl font-bold text-brand-navy">{t('auth.titleConfirm')}</h1>
-          <p className="mt-2 text-slate-500">{t('auth.confirmationBody')}</p>
+          <p className="mt-2 text-slate-500">{t('auth.otpBody')}</p>
           <p className="mt-2 text-sm text-brand-navy">
             {t('auth.confirmationSentTo')} <span className="font-semibold">{confirmationEmail}</span>
           </p>
         </div>
         {notice && <Banner tone="success">{renderNotice()}</Banner>}
-        {error && <Banner tone="error">{renderMsg(error)}</Banner>}
-        <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <form onSubmit={handleVerifySignupOtp} className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <label className="block text-sm font-medium text-brand-navy">
+            {t('auth.otpCode')}
+            <input
+              type="text"
+              value={verificationCode}
+              onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              placeholder="000000"
+              required
+              className={`${inputCls} text-center text-lg tracking-[0.4em]`}
+            />
+          </label>
+          {error && (
+            <p className="mt-4 rounded-lg bg-red-50 p-2.5 text-sm text-red-700 ring-1 ring-inset ring-red-200">
+              {renderMsg(error)}
+            </p>
+          )}
           <button
-            type="button"
-            onClick={continueToSignIn}
-            disabled={busy}
-            className="flex w-full items-center justify-center rounded-xl border border-teal-200 px-4 py-2.5 font-semibold text-teal-700 transition hover:bg-teal-50 disabled:opacity-60"
+            type="submit"
+            disabled={busy || verificationCode.length !== 6}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
           >
-            {t('auth.continueToSignIn')}
+            {busy ? t('auth.pleaseWait') : t('auth.verifyCode')}
+            {!busy && <ArrowRightIcon width={18} height={18} />}
           </button>
           <button
             type="button"
             onClick={() => void handleResendConfirmation()}
-            disabled={busy}
-            className="flex w-full items-center justify-center rounded-xl bg-teal-500 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-600 disabled:opacity-60"
+            disabled={busy || resendCooldown > 0}
+            className="mt-3 flex w-full items-center justify-center rounded-xl border border-teal-200 px-4 py-2.5 font-semibold text-teal-700 transition hover:bg-teal-50 disabled:opacity-60"
           >
-            {busy ? t('auth.pleaseWait') : t('auth.resendConfirmation')}
+            {busy
+              ? t('auth.pleaseWait')
+              : resendCooldown > 0
+                ? `${t('auth.resendCode')} (${resendCooldown}s)`
+                : t('auth.resendCode')}
+          </button>
+          <button
+            type="button"
+            onClick={continueToSignIn}
+            disabled={busy}
+            className="mt-3 w-full text-sm font-semibold text-teal-700 hover:text-teal-800 disabled:opacity-60"
+          >
+            {t('auth.continueToSignIn')}
           </button>
           <button
             type="button"
@@ -252,7 +316,7 @@ export function AuthPage() {
           >
             {t('auth.useDifferentEmail')}
           </button>
-        </div>
+        </form>
       </Shell>
     );
   }
@@ -320,6 +384,7 @@ export function AuthPage() {
               autoComplete="name"
               placeholder={t('auth.fullNamePlaceholder')}
               required
+              maxLength={120}
               className={inputCls}
             />
           </label>
@@ -471,10 +536,12 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-function Banner({ tone, children }: { tone: 'success' | 'error'; children: ReactNode }) {
+function Banner({ tone, children }: { tone: 'success' | 'error' | 'warning'; children: ReactNode }) {
   const cls =
     tone === 'success'
       ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-      : 'bg-red-50 text-red-700 ring-red-200';
+      : tone === 'warning'
+        ? 'bg-amber-50 text-amber-900 ring-amber-200'
+        : 'bg-red-50 text-red-700 ring-red-200';
   return <p className={`mt-4 rounded-lg p-2.5 text-sm ring-1 ring-inset ${cls}`}>{children}</p>;
 }

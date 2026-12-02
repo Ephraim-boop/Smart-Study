@@ -11,8 +11,8 @@ import { getSupabase } from '../subscription/lib/supabaseClient';
  * only because every privileged action is guarded by RLS / SECURITY DEFINER
  * functions on the server.
  *
- * Flows implemented: email+password sign up and sign-in, signup email-link
- * confirmation, log out, password reset
+ * Flows implemented: email+password sign-in, Supabase Auth signup and OTP
+ * verification, log out, password reset
  * (request + completion), and the user's private profile row created by a DB
  * trigger.
  */
@@ -47,9 +47,15 @@ export class AuthNotConfiguredError extends Error {
 export class AuthError extends Error {
   code:
     | 'invalid_credentials'
+    | 'invalid_email'
     | 'email_not_confirmed'
     | 'email_confirmation_disabled'
+    | 'signup_disabled'
+    | 'email_delivery'
+    | 'signup_database'
     | 'email_taken'
+    | 'invalid_otp'
+    | 'otp_rate_limited'
     | 'weak_password'
     | 'rate_limited'
     | 'network'
@@ -57,6 +63,7 @@ export class AuthError extends Error {
     | 'enter_full_name'
     | 'password_short'
     | 'new_password_short'
+    | 'configuration'
     | 'unknown';
   constructor(message: string, code: AuthError['code']) {
     super(message);
@@ -103,13 +110,69 @@ function mapUser(u: User): AuthUser {
  * Map raw Supabase/postgrest errors onto clear, non-leaky messages. We never
  * surface whether an email exists on password reset (to avoid enumeration).
  */
-function toAuthError(error: { message?: string; name?: string } | unknown): AuthError {
-  const msg = String(
-    (error && typeof error === 'object' && 'message' in error && error.message) || error || '',
-  ).toLowerCase();
+function toAuthError(error: unknown): AuthError {
+  const record = error && typeof error === 'object' ? error : null;
+  const message =
+    record && 'message' in record && typeof record.message === 'string' ? record.message : '';
+  const code = record && 'code' in record && typeof record.code === 'string' ? record.code : '';
+  const msg = `${message} ${code}`.toLowerCase();
 
   if (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('timeout')) {
     return new AuthError("We couldn't reach the server. Check your connection and try again.", 'network');
+  }
+  if (
+    code === 'email_address_invalid' ||
+    msg.includes('invalid email') ||
+    msg.includes('email address is invalid')
+  ) {
+    return new AuthError('Enter a valid email address.', 'invalid_email');
+  }
+  if (
+    code === 'otp_expired' ||
+    code === 'otp_invalid' ||
+    msg.includes('invalid or expired otp') ||
+    msg.includes('token has expired') ||
+    msg.includes('token is invalid')
+  ) {
+    return new AuthError('That code is incorrect or expired. Request a new code and try again.', 'invalid_otp');
+  }
+  if (
+    code === 'signup_disabled' ||
+    code === 'email_provider_disabled' ||
+    msg.includes('signups not allowed for this instance') ||
+    msg.includes('signups are disabled') ||
+    msg.includes('sign-ups are disabled') ||
+    msg.includes('email signups are disabled')
+  ) {
+    return new AuthError('New account creation is disabled for this project.', 'signup_disabled');
+  }
+  if (
+    code === 'over_email_send_rate_limit' ||
+    code === 'over_request_rate_limit' ||
+    msg.includes('rate') ||
+    msg.includes('too many')
+  ) {
+    return new AuthError('Too many attempts. Please wait a moment and try again.', 'rate_limited');
+  }
+  if (
+    msg.includes('error sending confirmation email') ||
+    msg.includes('failed to send confirmation email') ||
+    msg.includes('error sending otp') ||
+    msg.includes('failed to send otp') ||
+    msg.includes('email address not authorized') ||
+    msg.includes('smtp') ||
+    msg.includes('email delivery')
+  ) {
+    return new AuthError('Supabase Auth could not deliver the verification email. Check its email provider settings.', 'email_delivery');
+  }
+  if (
+    msg.includes('database error saving new user') ||
+    msg.includes('database error creating new user') ||
+    code === '42p01' ||
+    code === '42501' ||
+    (msg.includes('profiles') && (msg.includes('permission denied') || msg.includes('does not exist')))
+  ) {
+    return new AuthError('The authentication database rejected the new account.', 'signup_database');
   }
   if (msg.includes('invalid login credentials')) {
     return new AuthError('Incorrect email or password.', 'invalid_credentials');
@@ -126,17 +189,19 @@ function toAuthError(error: { message?: string; name?: string } | unknown): Auth
   ) {
     return new AuthError('An account with this email already exists. Try logging in.', 'email_taken');
   }
-  if (msg.includes('password') && (msg.includes('should be at least') || msg.includes('weak'))) {
+  if (msg.includes('email confirmation is disabled') || msg.includes('email confirmations are disabled')) {
+    return new AuthError('Email confirmation is disabled for this project.', 'email_confirmation_disabled');
+  }
+  if (
+    msg.includes('password') &&
+    (msg.includes('should be at least') ||
+      msg.includes('weak') ||
+      msg.includes('too short') ||
+      msg.includes('requirements'))
+  ) {
     return new AuthError('Your password is too weak. Use at least 6 characters.', 'weak_password');
   }
-  if (msg.includes('rate') || msg.includes('too many')) {
-    return new AuthError('Too many attempts. Please wait a moment and try again.', 'rate_limited');
-  }
-  const rawMessage =
-    error && typeof error === 'object' && 'message' in error
-      ? String((error as { message?: unknown }).message)
-      : '';
-  return new AuthError(rawMessage || 'Something went wrong. Please try again.', 'unknown');
+  return new AuthError('Something went wrong. Please try again.', 'unknown');
 }
 
 // ---- session / user ------------------------------------------------------
@@ -170,38 +235,61 @@ export function onAuthChange(
   return () => data.subscription.unsubscribe();
 }
 
-// ---- sign up / confirmation --------------------------------------------
+// ---- sign up / OTP verification -----------------------------------------
 
-export interface SignUpResult {
-  user: AuthUser;
-  requiresEmailConfirmation: boolean;
-}
-
-export async function signUp(email: string, password: string, fullName?: string): Promise<SignUpResult> {
+export async function requestSignupOtp(email: string, password: string, fullName: string): Promise<void> {
   const clean = normalizeEmail(email);
   if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
-  if (!fullName?.trim()) throw new AuthError('Enter your full name.', 'enter_full_name');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    throw new AuthError('Enter a valid email address.', 'invalid_email');
+  }
   if (password.length < 6) {
     throw new AuthError('Your password must be at least 6 characters.', 'password_short');
   }
+  if (!fullName.trim()) throw new AuthError('Enter your full name.', 'enter_full_name');
+
   const sb = requireClient();
-  const emailRedirectTo =
-    typeof window !== 'undefined' ? new URL('.', window.location.href).href : undefined;
   const { data, error } = await sb.auth.signUp({
     email: clean,
     password,
-    options: {
-      data: { full_name: fullName.trim() },
-      ...(emailRedirectTo ? { emailRedirectTo } : {}),
-    },
+    options: { data: { full_name: fullName.trim() } },
   });
   if (error) throw toAuthError(error);
-  if (!data.user) throw new AuthError('Something went wrong. Please try again.', 'unknown');
+  if (!data.user) throw new AuthError('Supabase did not return a new account.', 'unknown');
   if (data.user.identities?.length === 0) {
     throw new AuthError('An account with this email already exists. Try logging in.', 'email_taken');
   }
+  if (data.session || data.user.email_confirmed_at || data.user.confirmed_at) {
+    await sb.auth.signOut();
+    throw new AuthError('Email confirmation is disabled for this project. Enable it before allowing sign-up.', 'email_confirmation_disabled');
+  }
+}
+
+export async function verifySignupOtp(email: string, code: string): Promise<AuthUser> {
+  const clean = normalizeEmail(email);
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  if (!/^\d{6}$/.test(code.trim())) {
+    throw new AuthError('Enter the 6-digit code from your email.', 'invalid_otp');
+  }
+  const { data, error } = await requireClient().auth.verifyOtp({
+    email: clean,
+    token: code.trim(),
+    type: 'signup',
+  });
+  if (error) throw toAuthError(error);
+  if (!data.user) throw new AuthError('Supabase could not verify this email address.', 'invalid_otp');
   const user = mapUser(data.user);
-  return { user, requiresEmailConfirmation: !data.session || !user.emailConfirmed };
+  if (!user.emailConfirmed) {
+    throw new AuthError('Supabase has not confirmed this email address.', 'invalid_otp');
+  }
+  return user;
+}
+
+export async function resendSignupOtp(email: string): Promise<void> {
+  const clean = normalizeEmail(email);
+  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
+  const { error } = await requireClient().auth.resend({ type: 'signup', email: clean });
+  if (error) throw toAuthError(error);
 }
 
 // ---- log in / log out ----------------------------------------------------
@@ -223,14 +311,6 @@ export async function signIn(email: string, password: string): Promise<AuthUser>
 export async function signOut(): Promise<void> {
   const sb = requireClient();
   const { error } = await sb.auth.signOut();
-  if (error) throw toAuthError(error);
-}
-
-export async function resendSignupConfirmation(email: string): Promise<void> {
-  const clean = normalizeEmail(email);
-  if (!clean) throw new AuthError('Enter your email address.', 'enter_email');
-  const sb = requireClient();
-  const { error } = await sb.auth.resend({ type: 'signup', email: clean });
   if (error) throw toAuthError(error);
 }
 
