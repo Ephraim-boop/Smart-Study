@@ -4,21 +4,24 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import {
+  AuthError,
   AuthNotConfiguredError,
   fetchProfile,
   getCurrentSession,
   isAuthConfigured,
   onAuthChange,
-  resendSignupConfirmation as apiResendSignupConfirmation,
+  resendSignupOtp as apiResendSignupOtp,
+  requestSignupOtp as apiRequestSignupOtp,
   requestPasswordReset as apiRequestPasswordReset,
   signIn as apiSignIn,
   signOut as apiSignOut,
-  signUp as apiSignUp,
   updatePassword as apiUpdatePassword,
+  verifySignupOtp as apiVerifySignupOtp,
   type AuthUser,
   type Profile,
 } from './authService';
@@ -34,9 +37,10 @@ interface AuthContextValue {
   /** True when the user arrived via a password-reset link (recovery session). */
   passwordRecovery: boolean;
 
-  signUp: (email: string, password: string, fullName?: string) => Promise<void>;
+  requestSignupOtp: (email: string, password: string, fullName: string) => Promise<void>;
+  completeSignupOtp: (email: string, code: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  resendSignupConfirmation: (email: string) => Promise<void>;
+  resendSignupOtp: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<string>;
   updatePassword: (newPassword: string) => Promise<void>;
@@ -86,6 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     getPendingConfirmationEmail,
   );
   const [passwordRecovery, setPasswordRecovery] = useState(false);
+  const holdSignedInEvent = useRef(false);
 
   // Bootstrap the session + keep it in sync, only when Supabase is configured.
   useEffect(() => {
@@ -113,6 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const unsubscribe = onAuthChange((u, event) => {
       if (!active) return;
+      if (event === 'SIGNED_IN' && holdSignedInEvent.current) return;
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false);
@@ -134,26 +140,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [configured]);
 
-  const signUp = useCallback(async (email: string, password: string, fullName?: string) => {
-    const result = await apiSignUp(email, password, fullName);
-    if (result.requiresEmailConfirmation) {
-      const cleanEmail = email.trim().toLowerCase();
-      setPendingConfirmationEmail(cleanEmail);
-      try {
-        window.localStorage.setItem(
-          PENDING_CONFIRMATION_KEY,
-          JSON.stringify({ email: cleanEmail, savedAt: Date.now() }),
-        );
-      } catch {
-        // Storage may be unavailable; the current confirmation screen still works.
-      }
-      return;
+  const requestSignupOtp = useCallback(async (email: string, password: string, fullName: string) => {
+    holdSignedInEvent.current = true;
+    try {
+      await apiRequestSignupOtp(email, password, fullName);
+    } finally {
+      holdSignedInEvent.current = false;
     }
-    setUser(result.user);
-    setPendingConfirmationEmail(null);
-    clearStoredPendingConfirmation();
-    const p = await fetchProfile(result.user.id).catch(() => null);
-    setProfile(p);
+    const cleanEmail = email.trim().toLowerCase();
+    setPendingConfirmationEmail(cleanEmail);
+    try {
+      window.localStorage.setItem(
+        PENDING_CONFIRMATION_KEY,
+        JSON.stringify({ email: cleanEmail, savedAt: Date.now() }),
+      );
+    } catch {
+      // Storage may be unavailable; the current verification screen still works.
+    }
+  }, []);
+
+  const completeSignupOtp = useCallback(async (email: string, code: string) => {
+    holdSignedInEvent.current = true;
+    try {
+      const u = await apiVerifySignupOtp(email, code);
+      const p = await fetchProfile(u.id);
+      if (!p) {
+        await apiSignOut();
+        throw new AuthError(
+          'Supabase verified the account but did not create its profile. Check the profiles table trigger and migration.',
+          'signup_database',
+        );
+      }
+      setUser(u);
+      setPendingConfirmationEmail(null);
+      clearStoredPendingConfirmation();
+      setProfile(p);
+    } finally {
+      holdSignedInEvent.current = false;
+    }
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
@@ -165,8 +189,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(p);
   }, []);
 
-  const resendSignupConfirmation = useCallback(async (email: string) => {
-    await apiResendSignupConfirmation(email);
+  const resendSignupOtp = useCallback(async (email: string) => {
+    await apiResendSignupOtp(email);
   }, []);
 
   const signOut = useCallback(async () => {
@@ -215,9 +239,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         pendingConfirmationEmail,
         passwordRecovery,
-        signUp,
+        requestSignupOtp,
+        completeSignupOtp,
         signIn,
-        resendSignupConfirmation,
+        resendSignupOtp,
         signOut,
         requestPasswordReset,
         updatePassword,
