@@ -152,7 +152,7 @@ function toAuthError(error: unknown): AuthError {
     msg.includes('rate') ||
     msg.includes('too many')
   ) {
-    return new AuthError('Too many attempts. Please wait a moment and try again.', 'rate_limited');
+    return new AuthError('Sign-in could not be completed. Please try again.', 'rate_limited');
   }
   if (
     msg.includes('error sending confirmation email') ||

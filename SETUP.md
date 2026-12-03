@@ -47,7 +47,7 @@ build (`npm run build`), publishes `dist`, and rewrites direct page requests to
 
 1. Push this repository's `main` branch to GitHub and in Netlify choose
    **Add new site → Import an existing project → GitHub**. Select
-   `Ephraim-boop/Smart-Study`; keep the build command and publish directory
+   `SmartStudy224/SmartStudy224.github.io`; keep the build command and publish directory
    detected from `netlify.toml`.
 2. In the Netlify site settings, add these environment variables for the
    **Deploy context: All**:
@@ -70,8 +70,8 @@ build (`npm run build`), publishes `dist`, and rewrites direct page requests to
 
 The GitHub Actions workflow in `.github/workflows/deploy-pages.yml` builds the
 site and publishes `dist`. Vite uses relative asset URLs so the same build works
-at both the existing project URL (`/Smart-Study/`) and a domain root. The
-`public/CNAME` file is copied into the build; with a GitHub Actions Pages
+at the account-level Pages URL (`https://smartstudy224.github.io/`) and a domain
+root. The `public/CNAME` file is copied into the build; with a GitHub Actions Pages
 workflow, the custom domain must also be set in repository **Settings → Pages**.
 
 1. Add and verify `smartstudy.com` in your GitHub account's Pages domain
@@ -85,7 +85,7 @@ workflow, the custom domain must also be set in repository **Settings → Pages*
    | A | `@` | `185.199.109.153` |
    | A | `@` | `185.199.110.153` |
    | A | `@` | `185.199.111.153` |
-   | CNAME | `www` | `ephraim-boop.github.io` |
+   | CNAME | `www` | `smartstudy224.github.io` |
 
    GitHub also publishes IPv6 addresses if you want `AAAA` records:
    `2606:50c0:8000::153`, `2606:50c0:8001::153`,
@@ -211,7 +211,7 @@ the email. There is no custom-generated or browser-generated verification code.
    with a hardcoded code or an app-generated value.
 4. Configure **Authentication → URL Configuration**. Set the Site URL to the
    deployed app origin and add it to Redirect URLs. For GitHub Pages, include
-   `https://ephraim-boop.github.io/Smart-Study/` and `http://localhost:5173/`.
+   `https://smartstudy224.github.io/` and `http://localhost:5173/`.
    Keep email OTP expiry and Auth rate limits enabled.
 5. Supabase's built-in email service is suitable for initial development but is
    heavily rate-limited and restricts recipients to addresses associated with

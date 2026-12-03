@@ -113,6 +113,16 @@ async function requestJson<T>(url: string, body: unknown): Promise<T> {
   return payload as T;
 }
 
+function functionHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object' || !('context' in error)) return undefined;
+  const context = error.context;
+  if (context instanceof Response) return context.status;
+  if (context && typeof context === 'object' && 'status' in context && typeof context.status === 'number') {
+    return context.status;
+  }
+  return undefined;
+}
+
 async function invoke<T>(body: Record<string, unknown>): Promise<T> {
   const endpoint = aiRoute('/solve-assignment');
   if (endpoint) return requestJson<T>(endpoint, body);
@@ -122,6 +132,13 @@ async function invoke<T>(body: Record<string, unknown>): Promise<T> {
   }
   const { data, error } = await getSupabase().functions.invoke<T | AssignmentFailure>('solve-assignment', { body });
   if (error) {
+    const status = functionHttpStatus(error);
+    if (status === 404) {
+      throw new AssignmentError('The assignment solver is not deployed yet. Deploy supabase/functions/solve-assignment.', 'not_configured');
+    }
+    if (status === 401 || status === 403) {
+      throw new AssignmentError('Your sign-in is no longer valid. Please sign in again.', 'unauthorized');
+    }
     const context = (error as { context?: { json?: () => Promise<AssignmentFailure> } }).context;
     if (context?.json) {
       try {

@@ -4,4 +4,5 @@ node_modules/
 server/.env
 dist/
 *.local
+/supabase/.temp/
 /*.png
