@@ -76,9 +76,20 @@ async function extractPdf(file: File): Promise<string> {
 /** Word document -> plain text. The browser build is loaded only when needed. */
 async function extractDocx(file: File): Promise<string> {
   const mod = await import('mammoth/mammoth.browser.js');
-  const mammoth = ((mod as { default?: unknown }).default ?? mod) as {
+  type MammothApi = {
     extractRawText: (input: { arrayBuffer: ArrayBuffer }) => Promise<{ value?: string }>;
   };
+  function isMammothApi(value: unknown): value is MammothApi {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      'extractRawText' in value &&
+      typeof value.extractRawText === 'function'
+    );
+  }
+  const moduleExports = mod as { m?: unknown; default?: unknown };
+  const mammoth = [moduleExports.m, moduleExports.default, mod].find(isMammothApi);
+  if (!mammoth) throw new Error('The Word document parser could not be loaded.');
   const arrayBuffer = await file.arrayBuffer();
   const result = await mammoth.extractRawText({ arrayBuffer });
   return String(result?.value ?? '')
