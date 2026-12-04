@@ -1,7 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 // Vite resolves the worker as a separate URL asset (see vite/client types).
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { DOCX_MIME, type UploadedNote } from '../../upload/types';
+import { DOCX_MIME, guessMime, isImage, type UploadedNote } from '../../upload/types';
 
 /**
  * Client-side text extraction for Smart Summarize.
@@ -53,7 +53,11 @@ function isTextFile(note: UploadedNote): boolean {
 }
 
 function isImageFile(note: UploadedNote): boolean {
-  return note.mime.startsWith('image/');
+  return (
+    note.mime.toLowerCase().startsWith('image/') ||
+    isImage(note.file) ||
+    /\.(png|jpe?g|webp|heic|heif)$/i.test(note.name)
+  );
 }
 
 type OcrWorker = import('tesseract.js').Worker;
@@ -72,9 +76,28 @@ async function getOcrWorker(): Promise<OcrWorker> {
   return ocrWorkerPromise;
 }
 
+async function prepareImageForOcr(file: File): Promise<File> {
+  const mime = guessMime(file.name, file.type).toLowerCase();
+  if (mime === 'image/heic' || mime === 'image/heif') {
+    const { default: convertHeic } = await import('heic2any');
+    const converted = await convertHeic({ blob: file, toType: 'image/jpeg', quality: 0.9 });
+    const jpeg = Array.isArray(converted) ? converted[0] : converted;
+    if (!jpeg) throw new Error('The HEIC photo could not be converted.');
+    return new File([jpeg], file.name.replace(/\.(heic|heif)$/i, '.jpg'), {
+      type: 'image/jpeg',
+      lastModified: file.lastModified,
+    });
+  }
+  if (!file.type.toLowerCase().startsWith('image/') && mime.startsWith('image/')) {
+    return new File([file], file.name, { type: mime, lastModified: file.lastModified });
+  }
+  return file;
+}
+
 async function extractImageText(file: File): Promise<string> {
+  const image = await prepareImageForOcr(file);
   const worker = await getOcrWorker();
-  const { data } = await worker.recognize(file, { rotateAuto: true });
+  const { data } = await worker.recognize(image, { rotateAuto: true });
   return data.text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -182,7 +205,7 @@ export async function extractNoteText(note: UploadedNote): Promise<ExtractionRes
       return {
         ok: false,
         code: 'ocr_failed',
-        reason: `"${note.name}" could not be read from the photo. Check your internet connection and try again with a clear, well-lit image.`,
+        reason: `"${note.name}" could not be read. Try a clear JPG, PNG, or WEBP photo. If it is HEIC/HEIF, save it as JPG and try again.`,
       };
     }
     if (!text) {

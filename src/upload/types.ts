@@ -33,6 +33,7 @@ export const ACCEPTED_MIME = [
   'image/jpg',
   'image/webp',
   'image/heic',
+  'image/heif',
   DOCX_MIME,
   'text/plain',
   'text/markdown',
@@ -40,7 +41,8 @@ export const ACCEPTED_MIME = [
 
 /** `accept` attribute strings for the file inputs. */
 export const DOCUMENT_ACCEPT = 'application/pdf,.pdf,.docx,.txt,.md';
-export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
+export const IMAGE_ACCEPT =
+  'image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif';
 
 /**
  * Extensions we can extract text from. Browsers sometimes report an empty or
@@ -51,7 +53,11 @@ export const TEXT_FILE_EXTENSIONS = ['.docx', '.txt', '.md'] as const;
 
 export function hasKnownExtension(name: string): boolean {
   const lower = name.toLowerCase();
-  return isPdfName(lower) || TEXT_FILE_EXTENSIONS.some((ext) => lower.endsWith(ext)) || /\.(png|jpe?g|webp|heic)$/i.test(lower);
+  return (
+    isPdfName(lower) ||
+    TEXT_FILE_EXTENSIONS.some((ext) => lower.endsWith(ext)) ||
+    /\.(png|jpe?g|webp|heic|heif)$/i.test(lower)
+  );
 }
 
 function isPdfName(lowerName: string): boolean {
@@ -70,6 +76,8 @@ export function guessMime(name: string, declaredType: string): string {
   if (/\.(png)$/.test(lower)) return 'image/png';
   if (/\.jpe?g$/.test(lower)) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
   return type || '';
 }
 
@@ -84,7 +92,10 @@ export function isPdf(file: File): boolean {
 }
 
 export function isImage(file: File): boolean {
-  return file.type.startsWith('image/');
+  return (
+    file.type.toLowerCase().startsWith('image/') ||
+    /\.(png|jpe?g|webp|heic|heif)$/i.test(file.name)
+  );
 }
 
 export interface ValidationResult {
@@ -101,7 +112,7 @@ export function validateNoteFile(file: File): ValidationResult {
     return {
       ok: false,
       reason:
-        'Unsupported file type. Upload a PDF, a Word .docx file, a text/Markdown file, or an image (PNG, JPG, WEBP).',
+        'Unsupported file type. Upload a PDF, Word .docx, text/Markdown file, or photo (JPG, PNG, WEBP, HEIC/HEIF).',
     };
   }
   if (file.size > MAX_FILE_BYTES) {

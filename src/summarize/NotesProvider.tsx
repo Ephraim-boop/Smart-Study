@@ -8,7 +8,13 @@ import {
   type ReactNode,
 } from 'react';
 import { useAuth } from '../auth/AuthProvider';
-import { isImage, validateNoteFile, type NoteSource, type UploadedNote } from '../upload/types';
+import {
+  guessMime,
+  isImage,
+  validateNoteFile,
+  type NoteSource,
+  type UploadedNote,
+} from '../upload/types';
 import {
   listNotes,
   loadNoteFile,
@@ -60,12 +66,13 @@ const NotesContext = createContext<NotesContextValue | null>(null);
 /** Build the in-memory note the rest of the app works with from a saved record. */
 async function hydrateNote(userId: string, meta: NoteMeta): Promise<UploadedNote> {
   const file = await loadNoteFile(userId, meta);
+  const mime = guessMime(meta.name, meta.mime);
   return {
     id: meta.id,
     file,
     name: meta.name,
     size: meta.size,
-    mime: meta.mime,
+    mime,
     source: meta.source,
     previewUrl: isImage(file) ? URL.createObjectURL(file) : null,
     addedAt: meta.addedAt,
@@ -157,7 +164,9 @@ export function NotesProvider({ children }: { children: ReactNode }) {
           file,
           name: file.name,
           size: file.size,
-          mime: file.type || (source === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+          mime:
+            guessMime(file.name, file.type) ||
+            (source === 'pdf' ? 'application/pdf' : 'image/jpeg'),
           source,
           previewUrl: isImage(file) ? URL.createObjectURL(file) : null,
           addedAt: Date.now(),
