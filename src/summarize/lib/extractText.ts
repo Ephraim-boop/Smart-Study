@@ -9,9 +9,8 @@ import { DOCX_MIME, type UploadedNote } from '../../upload/types';
  * Runs entirely in the browser so the raw file never has to be uploaded just to
  * read it — we send only the extracted text to the secure backend.
  *
- * Supported: PDF (pdfjs-dist), Word .docx (mammoth) and plain text/Markdown.
- * Images (camera / photo) need OCR and are reported as such rather than being
- * guessed at — the spec forbids fabricated summaries.
+ * Supported: PDF (pdfjs-dist), Word .docx (mammoth), plain text/Markdown, and
+ * photos (Tesseract.js OCR). Image files are processed locally in the browser.
  */
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -31,7 +30,7 @@ export const MAX_REQUEST_CHARS = 55_000;
  * Why a document could not be read. Kept as codes so the UI can name the cause
  * (and translate it) instead of printing one generic sentence.
  */
-export type ExtractionFailureCode = 'empty_text' | 'unsupported_format';
+export type ExtractionFailureCode = 'empty_text' | 'ocr_failed' | 'unsupported_format';
 
 export type ExtractionResult =
   | { ok: true; text: string; truncated: boolean }
@@ -55,6 +54,28 @@ function isTextFile(note: UploadedNote): boolean {
 
 function isImageFile(note: UploadedNote): boolean {
   return note.mime.startsWith('image/');
+}
+
+type OcrWorker = import('tesseract.js').Worker;
+let ocrWorkerPromise: Promise<OcrWorker> | null = null;
+
+async function getOcrWorker(): Promise<OcrWorker> {
+  if (!ocrWorkerPromise) {
+    const workerPromise = import('tesseract.js').then(({ createWorker }) =>
+      createWorker('eng+fra'),
+    );
+    ocrWorkerPromise = workerPromise;
+    void workerPromise.catch(() => {
+      if (ocrWorkerPromise === workerPromise) ocrWorkerPromise = null;
+    });
+  }
+  return ocrWorkerPromise;
+}
+
+async function extractImageText(file: File): Promise<string> {
+  const worker = await getOcrWorker();
+  const { data } = await worker.recognize(file, { rotateAuto: true });
+  return data.text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 async function extractPdf(file: File): Promise<string> {
@@ -154,11 +175,24 @@ export async function extractNoteText(note: UploadedNote): Promise<ExtractionRes
   }
 
   if (isImageFile(note)) {
-    return {
-      ok: false,
-      code: 'unsupported_format',
-      reason: `Image notes ("${note.name}") can't be summarized yet — text extraction from photos (OCR) isn't available. Upload a PDF, Word .docx or text file.`,
-    };
+    let text: string;
+    try {
+      text = await extractImageText(note.file);
+    } catch {
+      return {
+        ok: false,
+        code: 'ocr_failed',
+        reason: `"${note.name}" could not be read from the photo. Check your internet connection and try again with a clear, well-lit image.`,
+      };
+    }
+    if (!text) {
+      return {
+        ok: false,
+        code: 'empty_text',
+        reason: `"${note.name}" had no readable text. Try a clear, upright, well-lit photo of your notes.`,
+      };
+    }
+    return finalize(text);
   }
 
   return {
@@ -198,5 +232,5 @@ export function combineExtracted(
 
 /** True when Smart Summarize can currently read this note. */
 export function isSummarizable(note: UploadedNote): boolean {
-  return isPdfFile(note) || isDocxFile(note) || isTextFile(note);
+  return isPdfFile(note) || isDocxFile(note) || isTextFile(note) || isImageFile(note);
 }

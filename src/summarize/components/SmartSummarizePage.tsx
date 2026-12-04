@@ -113,7 +113,7 @@ function NoteRow({
   const { t } = useI18n();
   return (
     <label
-      className={`flex items-center gap-3 rounded-xl border p-3 transition ${
+      className={`flex min-w-0 items-center gap-3 rounded-xl border p-3 transition ${
         checked ? 'border-blue-400 bg-blue-50/50' : 'border-slate-200 bg-white'
       } ${canSummarize ? 'cursor-pointer' : 'opacity-70'}`}
     >
@@ -363,7 +363,7 @@ export function SmartSummarizePage({
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
                 {t('summarize.chooseHeading')}
               </h2>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 {notes.map((n) => (
                   <NoteRow
                     key={n.id}

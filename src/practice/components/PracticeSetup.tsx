@@ -6,7 +6,7 @@ import {
   ImageIcon,
 } from '../../components/icons';
 import { useNotes } from '../../summarize/NotesProvider';
-import { extractNoteText } from '../../summarize/lib/extractText';
+import { extractNoteText, isSummarizable } from '../../summarize/lib/extractText';
 import { useI18n } from '../../i18n/LanguageProvider';
 import { generateQuestions } from '../lib/practiceApi';
 import type { UploadedNote } from '../../upload/types';
@@ -68,7 +68,7 @@ function NoteRow({
   const { t } = useI18n();
   return (
     <label
-      className={`flex items-center gap-3 rounded-xl border p-3 transition ${
+      className={`flex min-w-0 items-center gap-3 rounded-xl border p-3 transition ${
         checked ? 'border-blue-400 bg-blue-50/50' : 'border-slate-200 bg-white'
       } ${usable ? 'cursor-pointer' : 'opacity-70'}`}
     >
@@ -119,7 +119,7 @@ export function PracticeSetup({
   const [problems, setProblems] = useState<string[]>([]);
 
   const isUsable = useCallback(
-    (n: UploadedNote) => n.mime === 'application/pdf' || /\.(pdf|txt|md)$/i.test(n.name),
+    (n: UploadedNote) => isSummarizable(n),
     [],
   );
 
@@ -229,7 +229,7 @@ export function PracticeSetup({
             <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
               {t('practice.chooseHeading')}
             </h3>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               {notes.map((n) => (
                 <NoteRow
                   key={n.id}

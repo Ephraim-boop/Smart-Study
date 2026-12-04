@@ -89,7 +89,7 @@ export function aiErrorMessage(code: AiErrorCode, feature: AiFeature, serverMess
     case 'server_unreachable':
       return 'The AI service on this computer is not reachable. Start it with: npm run dev (or npm run summarize).';
     case 'empty_text':
-      return serverMessage?.trim() || 'There was no readable text in those notes. If the file is a scan or a photo, it needs OCR first.';
+      return serverMessage?.trim() || 'There was no readable text in those notes. Photos are read with OCR; scanned PDFs are not supported yet.';
     case 'unsupported_format':
       return serverMessage?.trim() || 'That file type cannot be read yet. Supported: PDF, DOCX, TXT and Markdown.';
     case 'too_large':
